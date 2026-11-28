@@ -61,8 +61,44 @@ def gem_rows(add):
         and not is_rare_gem("Spell Echo"))
 
 
+def base_rows(add):
+    """Base prices on hand-made poe.ninja BaseType rows: exact influence, item level 84+, enough listings."""
+    from ninja import Prices
+    import budget as B
+    p = Prices(league="Test")
+    row = lambda name, variant, lvl, chaos, n: {"name": name, "variant": variant, "levelRequired": lvl,
+                                                "chaosValue": chaos, "divineValue": chaos / 200, "listingCount": n}
+    p._stash["BaseType"] = [row("Cogwork Ring", None, 82, 1, 500), row("Cogwork Ring", None, 84, 40, 2),
+                            row("Cogwork Ring", None, 85, 20, 900), row("Cogwork Ring", "Elder", 86, 60, 30),
+                            row("Cogwork Ring", "Shaper/Elder", 86, 9000, 3), row("Cogwork Ring", "Hunter", 86, 90000, 1)]
+    r = p.base("Cogwork Ring")
+    add("base: cheapest well-listed plain row at item level 84+", r and r["chaos"] == 20, detail=str(r))
+    add("base: an influence matches only its own rows; one seller's listing is no price",
+        p.base("Cogwork Ring", "Elder")["chaos"] == 60 and p.base("Cogwork Ring", "Hunter") is None)
+    add("base: unlisted bases give None", p.base("Leather Belt") is None)
+    add("budget: an unlisted plain base is a white base, an unlisted influenced one can't be bought",
+        B.base_cost(p, "Leather Belt") == rarecost.BASE and B.base_cost(p, "Leather Belt", "Elder") is None
+        and B.base_cost(p, "Cogwork Ring") == 0.1)
+    calls = []
+
+    def broken(kind):
+        calls.append(kind)
+        raise RuntimeError("poe.ninja is down")
+    q = Prices(league="Test")
+    q.stash = broken
+    add("base: a failed fetch is remembered, not retried per item",
+        q.base("Cogwork Ring") is None and q.base("Amethyst Ring") is None and len(calls) == 1, detail=str(calls))
+    pools = {1: {"affixes": [{"group": "CriticalStrikeMultiplier", "tier": 1, "lines": ["+20% to Global X"]},
+                             {"group": "CriticalStrikeMultiplier", "tier": 1, "influence": "Elder",
+                              "lines": ["+20% to Global Y"]}]}}
+    got, _ = rarecost.match_tiers(["+25% to Global X", "+25% to Global Y"], pools)
+    add("rare: a group read plain and influenced counts once", len(got) == 1 and "influence" not in got[0],
+        detail=str(got))
+
+
 def unit(add):
     gem_rows(add)
+    base_rows(add)
     b = Budget(1.0, FakePrices())
     add("budget: listed gem priced", b.gem_cost("Spell Echo", 20) == 0.5)
     add("budget: unlisted ordinary gem is a vendor gem", b.gem_cost("Faster Casting", 20) == VENDOR)

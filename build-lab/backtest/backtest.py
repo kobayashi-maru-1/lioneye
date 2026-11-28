@@ -116,7 +116,7 @@ def read_guide(pool, b, xml, prices, db=None):
              "stats": snapshot(stats, metric), "warnings": stats.get("warnings") or []}
     guide["deliverySupports"] = [g["name"] for g in live if g.get("support") and db is not None
                                  and is_delivery(db, g["name"])]
-    guide["rares"] = guide_rares(pool)
+    guide["rares"] = guide_rares(pool, prices)
     guide["rareCost"] = round(sum(r["estimate"] for r in guide["rares"]), 3)
     if prices is not None:
         try:
@@ -130,9 +130,11 @@ def read_guide(pool, b, xml, prices, db=None):
     return guide, stats
 
 
-def guide_rares(pool):
+def guide_rares(pool, prices=None):
     """The guide's rare and magic gear (flasks aside) and rare jewels (cluster jewels aside), each priced with
-    rarecost from its mod lines read back to tiers."""
+    rarecost from its mod lines read back to tiers (influence mods too), plus what a special or influenced base
+    costs over a white base (poe.ninja base types, with prices; a base it doesn't list adds nothing)."""
+    import budget as B
     import buildcost
     import gear as R
     import rarecost
@@ -145,14 +147,26 @@ def guide_rares(pool):
         if not (s["slot"] in R.GEAR_SLOTS or (jewel and not s.get("cluster") and not item.get("cluster"))):
             continue
         info = buildcost.parse_item(item.get("text"))
-        key = (item["base"], jewel)
+        infl = tuple(info["influences"]) if not jewel else ()
+        key = (item["base"], jewel, infl)
         if key not in cache:
             try:
-                cache[key] = R.tier_pools(pool, item["base"], jewel=jewel)
+                cache[key] = R.tier_pools(pool, item["base"], jewel=jewel, influences=infl)
             except ValueError:
                 cache[key] = {}
-        est, unmatched = rarecost.estimate_lines(info["explicit"], info["crafted"], cache[key], jewel=jewel)
+        extra = None
+        if prices is not None and not jewel:
+            # poe.ninja names a dual influence "Shaper/Elder" (either order); else the first one alone, a floor.
+            # A base it doesn't list adds nothing: the guide owns the item, whatever the market has.
+            tries = ["/".join(infl), "/".join(reversed(infl)), infl[0]] if len(infl) > 1 else [infl[0] if infl else None]
+            for v in tries:
+                extra = B.base_cost(prices, item["base"], v)
+                if extra is not None:
+                    break
+        est, unmatched = rarecost.estimate_lines(info["explicit"], info["crafted"], cache[key], jewel=jewel,
+                                                 base_cost=extra)
         out.append({"slot": s["slot"], "base": item["base"], "type": item.get("type"), "jewel": jewel,
+                    **({"influences": list(infl)} if infl else {}),
                     "estimate": est, "explicit": info["explicit"], "crafted": info["crafted"],
                     **({"unmatched": unmatched} if unmatched else {})})
     return out
@@ -175,14 +189,14 @@ def trade_guide_rares(prices, rares, say):
     t = Trade(prices)
     now = time.time()
     for r in rares:
-        key = json.dumps([prices.league, r["base"], r["explicit"], r["crafted"]])
+        key = json.dumps([prices.league, r["base"], r["explicit"], r["crafted"]] + (r.get("influences") or []))
         hit = cache.get(key)
         if hit and now - hit["at"] < TRADE_CACHE_HOURS * 3600:
             r["trade"] = hit["result"]
             continue
         try:
             res = t.price(r["base"], r["explicit"], r["crafted"],
-                          buildcost.local_flags(r.get("type"), r["explicit"]))
+                          buildcost.local_flags(r.get("type"), r["explicit"]), influences=r.get("influences") or ())
         except RateLimited as e:
             say(f"trade checks stopped: {e}")
             break

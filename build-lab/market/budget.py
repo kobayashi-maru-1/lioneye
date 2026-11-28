@@ -2,7 +2,8 @@
 of what they did buy. Gems are priced on poe.ninja at the level and quality the optimizer would use (the gem's
 natural maximum, quality 20), or as a level 1 copy at that quality levelled by the player when that's cheaper
 (not for awakened or exceptional gems); a gem poe.ninja doesn't list is taken as a vendor gem (VENDOR). Rares use the
-rarecost estimate. Things the build already owns cost nothing.
+rarecost estimate plus what a special or influenced base costs (poe.ninja base types). Things the build already
+owns cost nothing.
 """
 import rarecost
 
@@ -16,6 +17,7 @@ class Budget:
         self.spent = 0.0
         self.ledger = []
         self._gem_cache = {}
+        self._base_cache = {}
 
     @property
     def remaining(self):
@@ -57,10 +59,43 @@ class Budget:
             self._gem_cache[key] = cost
         return self._gem_cache[key]
 
-    @staticmethod
-    def rare_cost(affixes, jewel=False):
-        return rarecost.estimate(affixes, jewel=jewel)
+    def base_cost(self, name, influence=None):
+        """Divines for a base to craft on (item level 84+), or None when it can't be bought: poe.ninja's
+        base-type price; a plain base poe.ninja doesn't list is a white base (rarecost.BASE), an influenced one
+        it doesn't list isn't for sale. Jewel bases are always white bases."""
+        return base_cost(self.prices, name, influence, self._base_cache)
+
+    def rare_cost(self, affixes, jewel=False, base=None, influence=None):
+        """The rare model's estimate plus the base's price over a white base; None when the base can't be bought."""
+        extra = None
+        if base is not None and not jewel:
+            extra = self.base_cost(base, influence)
+            if extra is None:
+                return None
+        return rarecost.estimate(affixes, jewel=jewel, base_cost=extra)
 
     def report(self):
         return {"limit": self.limit, "spent": round(self.spent, 3), "remaining": round(self.remaining, 3),
                 "ledger": [{k: v for k, v in e.items() if k not in ("key", "cost")} for e in self.ledger]}
+
+
+def base_cost(prices, name, influence=None, cache=None):
+    """Divines for a base at item level 84+ (see Budget.base_cost); prices None: a plain base is a white base and
+    an influenced one is unknown (None)."""
+    key = (name, influence or None)
+    if cache is not None and key in cache:
+        return cache[key]
+    row = None
+    lookup = getattr(prices, "base", None)   # test doubles may not price bases
+    if lookup is not None:
+        try:
+            row = lookup(name, influence)
+        except (RuntimeError, OSError):
+            row = None
+    if row is None:
+        cost = None if influence else rarecost.BASE
+    else:
+        cost = row["divine"] if row.get("divine") is not None else prices.to_divine(row["chaos"])
+    if cache is not None:
+        cache[key] = cost
+    return cost

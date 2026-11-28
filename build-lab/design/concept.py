@@ -7,7 +7,7 @@
 complete: skeleton -> uniques equipped (their poe.ninja price charged to the budget) -> config -> tree grown from
 the class start (tree-build; with 5+ reference builds of the skill, from their common passives first, and their
 common supports to start the main group: design/learn.py) -> 6-link (or `links`) supports -> crafted rares on every non-unique slot (base
-implicits) -> jewels -> tier upgrades (with a budget) -> side skills turned off while mana or life reservation
+implicits; where 5+ reference rares agree, also their base and influences, starting from their mods) -> jewels -> tier upgrades (with a budget) -> side skills turned off while mana or life reservation
 is still overdrawn -> supports and tree again. Every step ranks results in repair mode: rules first (75%
 elemental resists, chaos >= 0, PoB's warnings), then the metric. --quick stops after tree and gems, for screening
 several concepts. The tree grows without the resist rules (gear caps resists more cheaply than passives); gear and
@@ -52,7 +52,9 @@ Spec (JSON):
                 "poe.ninja builds, Covens, Penance Brand Inquisitor, 1,204 characters, 2026-11-27"
   learn         default true: start from what 5+ reference builds of the skill commonly take (design/learn.py):
                 their common passives seed the tree and their common supports replace `supports` (keep_supports
-                stay); the optimizers then try to beat them. false: grow from the class start, spec supports
+                stay); slots where 5+ reference rares share a base, influences or mods have the gear step try that
+                base and those influences and start its rares from those mods; the optimizers then try to beat
+                them. false: grow from the class start, spec supports
 """
 import argparse
 import base64
@@ -431,12 +433,13 @@ def charge_start_gems(pool, budget, log):
 def pipeline(pool, start_stats, metric, cls, ascendancy, links, budget=None, log=None, quick=False, tier=2,
              ehp_floor=None, owned=None, say=None, points=None, asc_points=None, seed=0, chaos_min=0, floors=None,
              keep_supports=(), floor_weight=FLOOR_WEIGHT, floor_hard=FLOOR_HARD, unique_cands=None, prices=None,
-             fixed_slots=(), item_type=None, unique_report=None, start=None):
+             fixed_slots=(), item_type=None, unique_report=None, start=None, learned_gear=None):
     """The optimizing part of complete(), on a loaded pool: tree grown from the class start (without the resist
     rules; from a learned start's common nodes when `start` is given, design/learn.py), supports to `links`, then
     (unless quick) crafted rares, jewels, uniques competing with those rares
     (unique_cands, priced by `prices`; rares re-crafted after a swap), tier upgrades (with a budget), side skills,
-    supports and tree again. Returns the full Rules the result is judged by.
+    supports and tree again. Returns the full Rules the result is judged by. learned_gear: design/learn.py's
+    gear section; the gear step also tries its bases and influences and starts rares from its mods.
 
     unique_cands: {slot group: [unique names]} (opt/uniques.py); fixed_slots: slots holding a unique the spec
     named, never swapped; unique_report: a dict filled with what the unique step did.
@@ -485,7 +488,7 @@ def pipeline(pool, start_stats, metric, cls, ascendancy, links, budget=None, log
     if not quick:
         say("gear")
         R.optimize_gear(pool, rules, tier=tier, keep_implicits=False, main_skill=pool.main_skill(), budget=budget,
-                        log=log, slots=slots)
+                        log=log, slots=slots, learned=learned_gear, prices=prices)
         say("jewels")
         R.optimize_jewels(pool, rules, tier=tier, main_skill=pool.main_skill(), budget=budget, log=log)
         if unique_cands and prices is not None:
@@ -498,7 +501,7 @@ def pipeline(pool, start_stats, metric, cls, ascendancy, links, budget=None, log
             if done["swaps"]:
                 say("gear again")  # resists and attributes moved with the swap
                 R.optimize_gear(pool, rules, tier=tier, keep_implicits=False, main_skill=pool.main_skill(),
-                                budget=budget, log=log, slots=slots)
+                                budget=budget, log=log, slots=slots, learned=learned_gear, prices=prices)
         if budget is not None:
             say("tier upgrades")
             R.upgrade_tiers(pool, rules, budget, main_skill=pool.main_skill(), log=log)
@@ -509,13 +512,42 @@ def pipeline(pool, start_stats, metric, cls, ascendancy, links, budget=None, log
     return rules
 
 
-def learned_report(pool, rules, learned, quick, say, keep=()):
+def gear_report(pool, rules, gear, quick, say, log, prices=None):
+    """The `learned.gear` section: per learned slot what was learned and what the design kept (base, influence,
+    mods on the lab's rare there), and (unless quick) why players pick the popular gear (learn.explain_gear)."""
+    import gear as R
+    import learn as L
+    crafted = R.crafted_items(pool, log or [])
+    out = {"refs": gear.get("refs"), "slots": {}}
+    for g, entry in (gear.get("slots") or {}).items():
+        mine = [crafted[t][0] for t in (("Ring 1", "Ring 2") if g == "Ring" else (g,)) if t in crafted]
+        have = {(a["group"], a.get("influence")) for c in mine for a in c["affixes"]}
+        row = {**entry, "crafted": len(mine)}
+        if mine:
+            if entry.get("base"):
+                row["baseKept"] = any(c["base"] == entry["base"] for c in mine)
+            row["influenceUsed"] = sorted({c["influence"] for c in mine if c.get("influence")})
+            row["mods"] = [{**m, "kept": (m["group"], m.get("influence")) in have} for m in entry.get("mods") or []]
+        out["slots"][g] = row
+    if not quick:
+        try:
+            out["why"] = L.explain_gear(pool, rules, gear, log or [], prices=prices, say=say)
+        except Exception as e:  # noqa: BLE001 - the explanation must never lose a finished design
+            out["why"] = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+    return out
+
+
+def learned_report(pool, rules, learned, quick, say, keep=(), log=None, prices=None):
     """The report's `learned` section: where the start came from, how much of it the finished design kept, and
     (unless quick: screening skips it) why players pick the popular choices, measured on the design
-    (learn.explain; keep: supports never swapped out there)."""
+    (learn.explain; keep: supports never swapped out there). Learned gear is in `gear` (gear_report)."""
     import learn as L
-    if "nodes" not in learned:  # too few references, or an error: say so
-        return learned
+    gear = learned.get("gear") if isinstance(learned.get("gear"), dict) else None
+    if "nodes" not in learned:  # too few references, or an error: say so (the gear may still be learned)
+        out = {k: v for k, v in learned.items() if k != "gear"}
+        if gear is not None:
+            out["gear"] = gear_report(pool, rules, gear, quick, say, log, prices)
+        return out
     have = L._allocated(pool)
     main = next((g for g in pool.groups() if g.get("main")), None) or {"gems": []}
     sups = {(x["name"] or "").lower() for x in main["gems"] if x.get("support") and x.get("enabled", True)}
@@ -530,6 +562,8 @@ def learned_report(pool, rules, learned, quick, say, keep=()):
             out["why"] = L.explain(pool, rules, learned, keep=keep, say=say)
         except Exception as e:  # noqa: BLE001 - the explanation must never lose a finished design
             out["why"] = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+    if gear is not None:
+        out["gear"] = gear_report(pool, rules, gear, quick, say, log, prices)
     return out
 
 
@@ -640,7 +674,8 @@ def complete(spec=None, xml=None, main_skill=None, cls=None, ascendancy=None, bu
                          floors=floors or (spec or {}).get("floors"),
                          keep_supports=(spec or {}).get("keep_supports") or (), unique_cands=cands, prices=prices,
                          fixed_slots={u["slot"] for u in uniques}, item_type=lambda b: db.base(b)["type"],
-                         unique_report=unique_done, start=learned if (learned or {}).get("nodes") else None)
+                         unique_report=unique_done, start=learned if (learned or {}).get("nodes") else None,
+                         learned_gear=(learned or {}).get("gear"))
         final = pool.stats()
         final_xml = pool.save_xml()
         report = {
@@ -680,7 +715,7 @@ def complete(spec=None, xml=None, main_skill=None, cls=None, ascendancy=None, bu
         report["novelty"] = O.novelty(pool, league, pool.main_skill())
         if learned is not None:
             report["learned"] = learned_report(pool, rules, learned, quick, say,
-                                               keep=(spec or {}).get("keep_supports") or ())
+                                               keep=(spec or {}).get("keep_supports") or (), log=log, prices=prices)
     if references and prices is not None:
         import refs as RF
         try:

@@ -42,6 +42,10 @@ local function int(v, what)
   return n
 end
 
+-- Influence names (as PoB shows them: "Elder Item") -> PoB item keys
+local INFLUENCE_KEYS = { Shaper = "shaper", Elder = "elder", Crusader = "crusader", Redeemer = "eyrie",
+                         Hunter = "basilisk", Warlord = "adjudicator" }
+
 function ev_clear_prompt()
   launch.promptMsg = nil
 end
@@ -706,9 +710,14 @@ function ev_slots()
         local enchants, implicits = { }, { }
         for _, ml in ipairs(item.enchantModLines or { }) do enchants[#enchants + 1] = ml.line end
         for _, ml in ipairs(item.implicitModLines or { }) do implicits[#implicits + 1] = ml.line end
+        local influences = { }
+        for name, key in pairs(INFLUENCE_KEYS) do
+          if item[key] then influences[#influences + 1] = name end
+        end
+        table.sort(influences)
         e.item = { name = item.name, rarity = item.rarity, base = item.baseName, type = item.type,
                    cluster = item.clusterJewel ~= nil, enchants = enchants, implicits = implicits,
-                   text = item:BuildRaw() }
+                   influences = influences, text = item:BuildRaw() }
       end
       out[#out + 1] = e
     end
@@ -720,11 +729,21 @@ end
 -- mod's weight keys the base has decides), one per mod group at tier `tier` (T1 = highest level; groups with
 -- fewer tiers give their lowest), rolled at `roll` (0-1, default 0.5). bench = true adds the best crafting-bench
 -- mod per group for the base's item type. Also returns the base's implicit lines at the same roll.
--- args (JSON): {base, ilvl?, tier?, roll?, domain? ("Explicit", "Jewel", ...), bench?}
+-- influence ("Shaper", "Elder", "Crusader", "Redeemer", "Hunter", "Warlord") adds that influence's mods (spawn
+-- weight from the base's influence tag), marked influence = the name; their tiers count among that influence's
+-- mods of the group only. A group the plain pool has too then appears twice; one affix per group still applies.
+-- args (JSON): {base, ilvl?, tier?, roll?, domain? ("Explicit", "Jewel", ...), bench?, influence?}
 function ev_affix_pool(argsJson)
   local a = decode(argsJson, "affix pool args")
   local base = data.itemBases[a.base]
   if not base then fail("no item base '" .. tostring(a.base) .. "'") end
+  local infTag
+  if a.influence then
+    local key = INFLUENCE_KEYS[a.influence]
+    if not key then fail("unknown influence '" .. tostring(a.influence) .. "'") end
+    infTag = base.influenceTags and base.influenceTags[key]
+    if not infTag then fail("'" .. a.base .. "' can't be influenced") end
+  end
   local ilvl, tier, roll = tonumber(a.ilvl) or 84, tonumber(a.tier) or 2, tonumber(a.roll) or 0.5
   local mods = data.itemMods[a.domain or "Explicit"]
   if not mods then fail("no mod domain '" .. tostring(a.domain) .. "'") end
@@ -733,27 +752,39 @@ function ev_affix_pool(argsJson)
     for _, line in ipairs(mod) do lines[#lines + 1] = itemLib.applyRange(line, roll) end
     return lines
   end
-  local groups = { }
+  local groups, igroups = { }, { }
   for id, mod in pairs(mods) do
     if (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 1) <= ilvl and mod.group then
-      local weight = 0
+      local weight, iweight = 0, 0
       for i, key in ipairs(mod.weightKey or { }) do
         if base.tags[key] then weight = (mod.weightVal or { })[i] or 0; break end
+      end
+      if infTag then
+        for i, key in ipairs(mod.weightKey or { }) do
+          if key == infTag then iweight = (mod.weightVal or { })[i] or 0; break end
+        end
       end
       if weight > 0 then
         groups[mod.group] = groups[mod.group] or { }
         table.insert(groups[mod.group], { id = id, mod = mod })
+      elseif iweight > 0 then
+        igroups[mod.group] = igroups[mod.group] or { }
+        table.insert(igroups[mod.group], { id = id, mod = mod })
       end
     end
   end
   local out = { }
-  for groupName, list in pairs(groups) do
-    table.sort(list, function(x, y) return (x.mod.level or 0) > (y.mod.level or 0) end)
-    local t = math.min(tier, #list)
-    local p = list[t]
-    out[#out + 1] = { id = tostring(p.id), type = p.mod.type, group = groupName, tier = t, tiers = #list,
-                      level = p.mod.level, lines = rolled(p.mod), crafted = false }
+  local function add(set, influence)
+    for groupName, list in pairs(set) do
+      table.sort(list, function(x, y) return (x.mod.level or 0) > (y.mod.level or 0) end)
+      local t = math.min(tier, #list)
+      local p = list[t]
+      out[#out + 1] = { id = tostring(p.id), type = p.mod.type, group = groupName, tier = t, tiers = #list,
+                        level = p.mod.level, lines = rolled(p.mod), crafted = false, influence = influence }
+    end
   end
+  add(groups, nil)
+  add(igroups, a.influence)
   if a.bench then
     local best = { }
     for i, mod in ipairs(data.masterMods or { }) do

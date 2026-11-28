@@ -124,6 +124,29 @@ class Prices:
         best = max(rows, key=lambda r: (r["listings"], -(r["chaos"] or 0)))
         return {**best, "variants": len(rows)}
 
+    def base(self, name, influence=None, ilvl=84):
+        """Price of an item base to craft on: the cheapest poe.ninja BaseType listing of that base with exactly
+        that influence (None: none) at item level `ilvl` or higher with at least MIN_LISTINGS listings.
+        None when poe.ninja doesn't list it that well (plain white bases mostly aren't: they cost next to nothing), or when
+        the fetch failed (remembered: one failure, not one per item)."""
+        try:
+            listed = self._stash["BaseType"] if "BaseType" in self._stash else self.stash("BaseType")
+        except (RuntimeError, OSError, ValueError):
+            self._stash["BaseType"] = listed = []
+        rows = [r for r in listed
+                if (r.get("baseType") or r.get("name")) == name and (r.get("variant") or None) == (influence or None)
+                and (r.get("levelRequired") or 0) >= ilvl and (r.get("chaosValue") is not None)]
+        if not rows:
+            return None
+        # fewer than MIN_LISTINGS is one seller's asking price (a 900-divine Unset Ring): not a price
+        rows = [r for r in rows if (r.get("listingCount") or 0) >= MIN_LISTINGS]
+        if not rows:
+            return None
+        best = min(rows, key=lambda r: (r["chaosValue"], -(r.get("listingCount") or 0)))
+        return {"name": name, "influence": influence, "ilvl": best.get("levelRequired"),
+                "chaos": best["chaosValue"], "divine": best.get("divineValue"),
+                "listings": best.get("listingCount") or 0}
+
     def gem(self, name, level=1, quality=0, corrupted=False, self_level=False):
         """Cheapest listing of a gem at or above level and quality. Accepts "Spell Echo" or "Spell Echo Support".
         Falls back, in order, to: any quality (quality is cheap to add), then corrupted copies (levels above a

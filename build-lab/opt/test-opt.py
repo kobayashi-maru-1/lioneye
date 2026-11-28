@@ -178,6 +178,154 @@ class TierPool:
         self.text = xml
 
 
+class CraftPool:
+    """A one-ring stand-in for EvalPool. Damage: 100 + life + 10 x DoT multiplier + 30 for the Cogwork implicit;
+    mana and rarity are worth nothing. Elder adds a DoT suffix; an Onyx Amulet is a different item type."""
+    BASES = {"Amethyst Ring": ("Ring", ["+20% to Chaos Resistance"]), "Cogwork Ring": ("Ring", ["Cogwork implicit"]),
+             "Onyx Amulet": ("Amulet", [])}
+    LIFE = {1: 100, 2: 80, 3: 60}
+
+    def __init__(self, base="Amethyst Ring"):
+        self.text = R.item_text("Ring 1", base, [], [], [])
+        self.applied = 0
+
+    def _stats(self, text):
+        import re
+        life = sum(int(x) for x in re.findall(r"\+(\d+) to maximum Life", text))
+        dot = sum(int(x) for x in re.findall(r"\+(\d+)% to Damage over Time Multiplier", text))
+        return fake(dps=100.0 + life + 10 * dot + (30 if "Cogwork implicit" in text else 0))
+
+    def slots(self):
+        lines = self.text.split("\n")
+        infl = [ln[:-5] for ln in lines if ln.endswith(" Item")]
+        base = lines[2]
+        return [{"slot": "Ring 1", "item": {"name": lines[1], "base": base, "type": self.BASES[base][0],
+                                            "implicits": list(self.BASES[base][1]), "enchants": [], "text": self.text,
+                                            "rarity": "RARE", "influences": infl}}]
+
+    def affix_pool(self, base, ilvl=84, tier=2, roll=0.5, domain="Explicit", bench=False, influence=None):
+        if base not in self.BASES:
+            raise ValueError(f"no item base '{base}'")
+        t = min(tier, 3)
+        aff = [{"group": "IncreasedLife", "tier": t, "tiers": 3, "type": "Prefix", "crafted": False,
+                "lines": [f"+{self.LIFE[t]} to maximum Life"]},
+               {"group": "IncreasedMana", "tier": 1, "tiers": 1, "type": "Prefix", "crafted": False,
+                "lines": ["+50 to maximum Mana"]},
+               {"group": "ItemFoundRarityIncrease", "tier": 1, "tiers": 1, "type": "Suffix", "crafted": False,
+                "lines": ["15% increased Rarity of Items found"]},
+               {"group": "FireResistance", "tier": 1, "tiers": 1, "type": "Suffix", "crafted": False,
+                "lines": ["+40% to Fire Resistance"]}]
+        if influence == "Elder":
+            aff.append({"group": "GlobalDamageOverTimeMultiplier", "tier": 1, "tiers": 1, "type": "Suffix",
+                        "crafted": False, "influence": "Elder", "lines": ["+12% to Damage over Time Multiplier"]})
+        return {"base": base, "type": self.BASES[base][0], "implicits": list(self.BASES[base][1]), "affixes": aff}
+
+    def stats(self):
+        return self._stats(self.text)
+
+    def probe(self, specs):
+        return [self._stats(s["item"]["text"]) for s in specs]
+
+    def apply(self, ops):
+        for op in ops:
+            self.text = op["text"]
+        self.applied += 1
+        return self.stats()
+
+    def save_xml(self):
+        return self.text
+
+    def load(self, xml, main_skill=None):
+        self.text = xml
+
+
+class BasePrices:
+    """poe.ninja stand-in: base prices in divines (missing = not listed)."""
+    def __init__(self, table):
+        self.table = table
+
+    def base(self, name, influence=None, ilvl=84):
+        d = self.table.get((name, influence))
+        return None if d is None else {"name": name, "influence": influence, "divine": d, "chaos": d * 100,
+                                       "listings": 10}
+
+    def to_divine(self, chaos):
+        return chaos / 100
+
+
+def gear_learning_tests(add):
+    """Phase 11 on a stand-in pool: learned seeds, bases, influences and their prices."""
+    sys.path.insert(0, os.path.join(HERE, "..", "market"))
+    from budget import Budget
+    import rarecost
+    rules = Rules("CombinedDPS", fake())
+    pool = CraftPool()
+    data = pool.affix_pool("Amethyst Ring")
+    text, res, chosen = R.synthesize(pool, rules, "Ring 1", data, [], seeds=[{"group": "ItemFoundRarityIncrease"},
+                                                                            {"group": "IncreasedLife"}])
+    groups = [a["group"] for a in chosen]
+    add("gear", "learned mods seed the rare; a useless one is swapped out", "IncreasedLife" in groups
+        and "ItemFoundRarityIncrease" not in groups, detail=str(groups))
+
+    learned = {"slots": {"Ring": {"base": "Cogwork Ring", "influences": ["Elder"],
+                                  "mods": [{"group": "IncreasedLife", "share": 0.9}]}}}
+    log = R.optimize_gear(pool, rules, keep_implicits=False, slots=["Ring 1"], learned=learned, log=[])
+    add("gear", "learned base and influence win when they measure better",
+        "Cogwork Ring" in pool.text and "Elder Item" in pool.text and "Damage over Time" in pool.text,
+        detail=pool.text)
+    last = [c for c in log if c.get("affixes")][-1]
+    add("gear", "the log records the base and influence", last["base"] == "Cogwork Ring"
+        and last.get("influence") == "Elder" and any(a.get("influence") == "Elder" for a in last["affixes"]),
+        detail=str(last))
+
+    pool = CraftPool()
+    R.optimize_gear(pool, rules, keep_implicits=False, slots=["Ring 1"], log=[],
+                    learned={"slots": {"Ring": {"base": "Onyx Amulet", "influences": [], "mods": []}}})
+    add("gear", "a learned base of another item type is never tried", "Amethyst Ring" in pool.text, detail=pool.text)
+
+    pool = CraftPool()
+    prices = BasePrices({("Cogwork Ring", None): 5.0, ("Amethyst Ring", None): 0.02})   # no Elder listed
+    budget = Budget(1.0, prices)
+    R.optimize_gear(pool, rules, keep_implicits=False, slots=["Ring 1"], log=[], budget=budget, learned=learned)
+    add("gear", "a base the budget can't cover, or an unlisted influenced one, isn't bought",
+        "Amethyst Ring" in pool.text and "Elder Item" not in pool.text, detail=pool.text)
+
+    pool = CraftPool()
+    prices = BasePrices({("Cogwork Ring", None): 0.5, ("Cogwork Ring", "Elder"): 0.7})
+    budget = Budget(5.0, prices)
+    log = R.optimize_gear(pool, rules, keep_implicits=False, slots=["Ring 1"], log=[], budget=budget, learned=learned)
+    last = [c for c in log if c.get("affixes")][-1]
+    want = rarecost.estimate(last["affixes"], base_cost=0.7)
+    add("gear", "the budget pays the base's price over a white base", abs(budget.spent - want) < 1e-9
+        and abs(last["estimate"] - want) < 1e-9, detail=f"{budget.spent} vs {want}")
+
+    up = {"lines": ["+60 to maximum Life"], "crafted": False, "group": "IncreasedLife", "tier": 3, "type": "Prefix"}
+    dot = {"lines": ["+12% to Damage over Time Multiplier"], "crafted": False, "type": "Suffix", "tier": 1,
+           "group": "GlobalDamageOverTimeMultiplier", "influence": "Elder"}
+    pool = CraftPool()
+    pool.text = R.item_text("Ring 1", "Cogwork Ring", ["Cogwork implicit"], [], [up, dot], influence="Elder")
+    budget = Budget(10.0, prices)
+    log = [R._record({"step": "gear", "change": "Ring 1: Elder Cogwork Ring with ..."}, "Cogwork Ring", [up, dot],
+                     budget, False, "crafted Ring 1", influence="Elder")]
+    R.upgrade_tiers(pool, rules, budget, log=log)
+    add("gear", "tier upgrades keep the influence and its mods", "+100 to maximum Life" in pool.text
+        and "Elder Item" in pool.text and "Damage over Time" in pool.text, detail=pool.text)
+
+    add("gear", "a base's price is added outside the synergy formula",
+        abs(rarecost.estimate([], base_cost=2.0) - 2.0) < 1e-9
+        and abs(rarecost.estimate([], base_cost=0.001) - rarecost.BASE) < 1e-9)
+    pools = {1: {"affixes": [
+        {"group": "IncreasedLife", "tier": 1, "lines": ["+50 to maximum Life"]},
+        {"group": "GlobalDamageOverTimeMultiplier", "tier": 1, "influence": "Elder",
+         "lines": ["+10% to Damage over Time Multiplier"]},
+        {"group": "IncreasedLife", "tier": 1, "influence": "Elder", "lines": ["+50 to maximum Life"]}]}}
+    got, unmatched = rarecost.match_tiers(["+60 to maximum Life", "+12% to Damage over Time Multiplier"], pools)
+    add("gear", "influence mods read back with their influence; a plain reading wins a tie",
+        {(a["group"], a.get("influence")) for a in got} == {("IncreasedLife", None),
+                                                            ("GlobalDamageOverTimeMultiplier", "Elder")}
+        and not unmatched, detail=str(got))
+
+
 def upgrade_tests(add):
     """gear.upgrade_tiers on a stand-in pool: affixes move up a tier while the budget allows."""
     sys.path.insert(0, os.path.join(HERE, "..", "market"))
@@ -506,6 +654,7 @@ def main():
     rule_tests(add)
     bundle_tests(add)
     upgrade_tests(add)
+    gear_learning_tests(add)
     side_skill_tests(add)
     unique_tests(add)
     if args.builds:

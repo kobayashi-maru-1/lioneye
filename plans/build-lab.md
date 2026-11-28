@@ -4,7 +4,7 @@ Andy asks Claude (Claude Code or a claude.ai chat) to design a build. Claude ask
 defences, proposes concepts from a game database, completes them with optimizers that run headless Path of
 Building, and returns 2–3 finished options with PoB codes, numbers, cost and blind spots.
 
-Status: phases 1–7 built 2026-11-25; phases 8–9 built 2026-11-26; the Covens ladder crawl ended 2026-11-27 with 301 reference builds; phase 10 (learn from similar builds) built 2026-11-27.
+Status: phases 1–7 built 2026-11-25; phases 8–9 built 2026-11-26; the Covens ladder crawl ended 2026-11-27 with 301 reference builds; phase 10 (learn from similar builds) built 2026-11-27; phase 11 (learn gear from references) built 2026-11-28.
 
 ## Decisions
 
@@ -36,6 +36,7 @@ Status: phases 1–7 built 2026-11-25; phases 8–9 built 2026-11-26; the Covens
 | 8 | Best item per slot: uniques compete with rares; per-skill unique data from a ladder crawl | Done; Covens crawl finished (337 characters) |
 | 9 | Reference builds: ladder characters and web guides of the same skill; every design compared with them | Done; 301 ladder builds |
 | 10 | Learn from similar builds: start from the skill's common passives and supports; explain popular choices | Done |
+| 11 | Learn gear from references: bases, common mods, influence mods (priced from poe.ninja); explain them | Done |
 
 ## Lab notebook (phase 6): what the designer learns and remembers
 
@@ -598,7 +599,7 @@ other six tried no uniques and match their earlier runs.
 Budget mode's limits (phase 7) and thin per-skill coverage decide these results, not the crawl. The poe.ninja
 browser step covers coverage for real designs; the back-test can't use it.
 
-**Next:** phase 10 (below) is done; see its results.
+**Next:** phases 10 and 11 (below) are done; see their results.
 
 ## Phase 10 plan: learn from similar builds
 
@@ -676,6 +677,95 @@ report's `learned` section, the back-test learning from ladder references only.
 
 Learning lifts a skill only when the references share its setup; the main limit is still how few references
 most skills have (crawl of 300) and budget mode's own weaknesses.
+
+## Phase 11 plan: learn gear from references
+
+Andy (2026-11-28): learn **bases**, **common mods** and **influence mods** from the references' rares, and
+**explain** the popular gear choices. Special and influenced bases are priced from **poe.ninja's base-type
+prices** (the documented economy API the unique prices use). A slot is learned only when the references have
+**5 or more rares** in it; a choice counts when at least half of those rares share it.
+
+What a look at the references showed (RF, EK, Raise Spectre): players use special bases (Cogwork Ring, Focused
+Amulet, Convoking Wand, Archdemon Crown), and many rares carry influence mods the lab can't craft today (DoT
+multiplier rings, +1 Raise Spectre boots, Burning Damage helmets). Some bases cost 25–40 divines.
+
+**What's learned** (`design/learn.py`, every reference of the skill, any class: gear follows the skill, not the
+class), per slot (both rings count as one slot):
+- **Base:** the most common rare base, when at least half the slot's rares share it.
+- **Influences:** when at least half the slot's rares are influenced, the two most common influences.
+- **Mods:** mod groups (PoB's, read back from the lines, influence mods too) on at least half the slot's rares.
+
+**How a design uses it:**
+- PoB's affix pool takes an influence and adds that influence's mods; an influenced rare's text carries
+  "Shaper Item" (etc.).
+- The gear step tries, per learned slot: the current base, the learned base (same item type; weapons too), then
+  the learned influences on the better of those. Each rare starts from the learned mods it can roll, the greedy
+  fill adds the rest, and a swap pass tries replacing each learned mod; the best item under the rules wins.
+- Budget: a rare costs the rare model plus what its base costs over a white base (poe.ninja, item level 84+).
+  An influenced base poe.ninja doesn't list can't be bought; a plain one counts as a white base. Tier upgrades
+  keep the influence.
+- Reference costs (the comparison and the back-test) add base prices the same way.
+
+**Why (the report's `learned.gear.why`):** the 10 most common learned bases and mods, measured on the finished
+design with probes: a mod in the design's rare, what removing it costs; not in it, what swapping it in for the
+best same-type mod (or adding it to a free affix) gives; a base, the design's mods moved to the other base.
+Slots holding a unique say so.
+
+**Tasks:**
+1. PoB side: `ev_affix_pool` influence option; influenced item text; check PoB reads it.
+2. `ninja.Prices.base()` and `Budget.base_cost()`; `rarecost.estimate(..., base_cost=)`.
+3. `design/learn.py`: read reference rares (base, influences, mod groups), `common_gear()`, `explain_gear()`.
+4. `opt/gear.py`: base and influence candidates, learned-mod seeds and the swap pass, influence through tier
+   upgrades and trade checks.
+5. `concept.py`: pass learned gear to the pipeline, report section; reference costs with base prices.
+6. Tests, README, skill workflow, `learn.py show` output.
+7. Budget back-test (RF, EK, Defiler) against phase 10's runs.
+8. Verify and review subagents; plan results.
+
+## Phase 11 results
+
+**Built:** influence mods in PoB's affix pool (and "Elder Item" text PoB reads back), poe.ninja base prices
+(`Prices.base`, `Budget.base_cost`, the rare model's `base_cost`), reference rares read back to mod groups
+(`learn.read_gear`, influence mods too), `common_gear()` and `explain_gear()`, the gear step's base and influence
+candidates with learned-mod seeds, the report's `learned.gear`, influence through tier upgrades and trade checks
+(the trade site's influence filters), and base prices in reference and guide costs.
+
+**Choices made while building:**
+- Gear is learned from every reference of the skill, whatever its class.
+- A learned slot always runs the plain crafting too (the result without learning) and keeps the better. Seeded
+  attempts run on the current base, the slot's original base and the learned base. Influences are tried on the
+  best of those and on the learned base. A learned mod that adds nothing comes off, and the greedy fill then
+  uses what it freed.
+- A poe.ninja base row with fewer than 3 listings is no price: a plain base then counts as white, an influenced
+  one as not for sale. One listing priced a Shaper/Hunter Unset Ring at 907 divines.
+- A reference's influenced base that poe.ninja doesn't list adds nothing to its cost (the player owns it). A
+  dual influence is priced as poe.ninja's pair ("Shaper/Elder"), else the first one.
+- Without a budget, an unlisted influenced base can still be crafted; its estimate then leaves the base out.
+- Known limits:
+  - A pricier base or influence wins on any gain the rules see; the budget caps it, but it can starve later
+    slots.
+  - Plain listed bases now add their price to guide costs, so back-test budgets rose (RF 32 → 45 divines).
+  - PoB has no influenced DoT-multiplier ring mod: the references' DoT rings stay unlearnable.
+
+**Budget back-test, 2 seeds, no trade checks** (% of the guide's damage / EHP; before = phase 10):
+
+| Guide | Before | After | Learned gear (ladder references) |
+|---|---|---|---|
+| Righteous Fire | 7.8% / 93% | 8.1% / 90% | Ring only: Cogwork Ring base (not kept), life (kept), fire resist, mana |
+| Ethereal Knives | 67% / 193% | 69% / 180% | Gloves, boots, amulet: Focused Amulet (not kept), +1 physical gems (kept, worth 8% damage) |
+| Wretched Defiler | 0.1% / 113% | 0.1% / 119% | Six slots: Convoking Wand and Twilight Regalia kept; minion damage on the wand worth 18% |
+
+- **RF:** best seed 505k (483k before). Kalandra's Touch was no longer bought: next to the learned ring it
+  costs 11% EHP and breaks the chaos max-hit floor. Cogwork Ring measures nothing: its "-1 prefix, +1 suffix,
+  25% stronger suffixes" isn't modelled by the crafter (it still gets 3 + 3 plain-strength mods).
+- **EK:** item rarity is the most common mod (95% of amulets); it measures 0 or less, as expected. Focused Amulet
+  measures nothing in PoB here, at 22 divines.
+- **Defiler:** "+1 to Level of all Minion Skill Gems" measures a loss on the lab's spectre: the budget spectre
+  still does almost no damage (the phase 7 weakness), so gear can't show minion value yet.
+
+Learning gear picks up the bases and mods PoB can value (gem levels, minion damage, ES); most popular choices
+it can't value are loot (rarity), movement speed and Cogwork's affix rules. The gap to the guides is still the
+budget's uniques and, for minions, the spectre model.
 
 ## Phase 9 plan: reference builds
 

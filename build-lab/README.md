@@ -170,7 +170,7 @@ changes are checked with a real recalculation before they're kept. Uniques and r
 | Piece | Source | Notes |
 |---|---|---|
 | Uniques, gems, currency | poe.ninja economy API (its documented public surface) | Cached 3 h with ETag revalidation. Uniques at their most-listed variant (with links for linked items); gems at the cheapest listing meeting level/quality, falling back to any quality, then corrupted |
-| Crafted rares | [rarecost.py](market/rarecost.py) estimate, then the trade site | The estimate prices what buyers want: each mod by tier and demand (life, resists, suppression, gem levels and crit multi count; light radius or thorns don't), and only wanted mods that suit one kind of build (spell, attack, DoT, minion) count toward the "hard to hit together" markup. Six T1 mods nobody wants cost next to nothing. It also reads a finished rare's lines back to tiers, so a guide's rares are priced the same way. `--trade-check` prices the final picks: one search per item: same base, mods at 85%+ (all of them for 3 or fewer, else all but one, marked as a floor), median of the cheapest five (marked thin when under 3 are listed); no price when under half the mods match a trade stat |
+| Crafted rares | [rarecost.py](market/rarecost.py) estimate, then the trade site | The estimate prices what buyers want: each mod by tier and demand (life, resists, suppression, gem levels and crit multi count; light radius or thorns don't), and only wanted mods that suit one kind of build (spell, attack, DoT, minion) count toward the "hard to hit together" markup. Six T1 mods nobody wants cost next to nothing. A special or influenced base adds its poe.ninja base-type price over a white base. It also reads a finished rare's lines back to tiers (influence mods too), so a guide's rares are priced the same way. `--trade-check` prices the final picks: one search per item: same base, mods at 85%+ (all of them for 3 or fewer, else all but one, marked as a floor), median of the cheapest five (marked thin when under 3 are listed); no price when under half the mods match a trade stat |
 | Popularity | GGG's public ladder (top 3,000) and 80 public characters | poe.ninja's builds API is closed to third parties. Counts only, no names; cached a day; a refresh takes about 3 minutes within GGG's rate limits |
 | Uniques by skill | A crawl of about 300 public ladder characters (the top 15,000) | Per main skill, how many characters wear each unique in each slot; a unique worn by 10%+ of the skill's characters (5 or more sampled) is a candidate. GGG's rate limits allow about 200 characters a night window, so it takes about 3 hours over two nights: it never starts on its own, and the designer asks before running or refreshing it (stale after a week). Resumable, progress kept by ladder rank; inside the window an outage waits and retries. Each night's result is pushed to the `crawl-data` branch (`--publish`). `schedule-crawl.ps1` runs it in a night window (default 01:00-04:00) as a scheduled task that resumes each night, does nothing once the crawl is finished, and expires after a few nights |
 | Novelty | popularity | 1 − archetype share (ascendancy + main skill) ÷ 5%: 0 for an archetype 5%+ of the top ladder plays, 1 for one nobody plays |
@@ -216,7 +216,8 @@ docstring.
 5. **Supports:** chosen for the main group, up to `links` (starting from the references' common supports when
    learning).
 6. **Gear:** crafted rares with base implicits on every other slot. This caps the resists. They start at T2
-   with a budget and T1 without one (no budget means the strongest items, whatever they cost).
+   with a budget and T1 without one (no budget means the strongest items, whatever they cost). When learning,
+   a slot the references agree on also tries their base and influences and starts from their mods.
 7. **Jewels.**
 8. **Uniques against rares:** each candidate unique is tried in place of the slot's crafted rare and kept only
    when the build is better with it. With a budget, swaps go by gain per divine across slots, the rare refunded;
@@ -260,6 +261,13 @@ better.
 - **Why** (`learned.why`): the 10 most common keystones, notables, ascendancy notables and supports measured on
   the finished design. In it: what removing it costs. Not in it: what adding it (with its path) or swapping it
   in for the best current support would give. Each with `decidedBy`, `damage`, `ehp`, `moved` and the points.
+- **Gear** (`learned.gear`): from every reference of the skill, any class. A slot (both rings count as one) with
+  5+ reference rares learns the base at least half of them share, the two most common influences when at least
+  half are influenced, and the mods (read back to PoB's mod groups, influence mods too) on at least half. The
+  gear step then also tries that base (same item type) and those influences, starts each rare from those mods,
+  and swaps out or drops a learned mod that doesn't pay. Bases are priced from poe.ninja's base types (item
+  level 84+): a rare costs the rare model plus its base over a white base; an unlisted influenced base can't be
+  bought. `learned.gear.why`: the 10 most common learned bases and mods measured on the finished design.
 - `"learn": false` in the spec (or `--no-learn`) turns it off. The back-test learns from ladder references only
   (a guide can be a web reference of itself) and leaves a `--refs` run's own reference out.
 

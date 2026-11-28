@@ -13,6 +13,9 @@ T1 mods nobody wants, or that suit different builds, sell for next to nothing.
                the buyer's lines with weight >= WANTED, good = T1 or T2
 Jewels use JEWEL_FACTOR of the same.
 
+A special or influenced base (Cogwork Ring, an Elder helmet) adds what it costs over a white base (base_cost, from
+poe.ninja's base-type prices) outside the formula above.
+
 match_tiers() reads a finished item's mod lines back to (group, tier) from PoB's affix pools, so a guide's rares can
 be priced with the same model the optimizer spends against.
 """
@@ -108,9 +111,11 @@ def _affix_cost(a):
     return TIER_COST.get(a.get("tier") or 9, LOW_TIER) * weight
 
 
-def estimate(affixes, jewel=False):
+def estimate(affixes, jewel=False, base_cost=None):
     """Divines for an item with these affixes (dicts with tier, group, crafted, as gear.py builds them; an affix
-    with "weight" uses it instead of DEMAND, e.g. an unmatched line)."""
+    with "weight" uses it instead of DEMAND, e.g. an unmatched line). base_cost: what the base itself costs
+    (poe.ninja, for special and influenced bases); what it costs over a white base (BASE) is added on top, outside
+    SYNERGY: the base is bought once, whatever lands on it."""
     rows = []
     for a in affixes:
         weight, line = (a["weight"], a.get("line")) if "weight" in a else demand(a.get("group"))
@@ -125,7 +130,8 @@ def estimate(affixes, jewel=False):
         if fits and not a.get("crafted") and not a.get("unmatched") and weight >= WANTED and (a.get("tier") or 9) <= 2:
             wanted += 1
     total *= SYNERGY ** max(0, wanted - 2)
-    return round(total * (JEWEL_FACTOR if jewel else 1.0), 3)
+    extra = max((base_cost or 0.0) - BASE, 0.0)
+    return round(total * (JEWEL_FACTOR if jewel else 1.0) + extra, 3)
 
 
 # ---------------- reading tiers back from an item ----------------
@@ -152,16 +158,19 @@ def match_tiers(lines, tier_pools):
     item's base, from PoB's ev_affix_pool at roll 0 (each tier's lowest roll; a group with fewer tiers repeats its
     last). A line gets the best tier whose lowest roll it reaches; a hybrid mod's lines count once per group.
     When several groups share a line ("+# to maximum Life" is pure life and armour-and-life), a group whose every
-    line is on the item comes first, so a lone life line isn't read as the hybrid's low-rolled T1."""
-    index = {}   # template -> {group: [(tier, min value)]}
-    needs = {}   # group -> its line templates
+    line is on the item comes first, so a lone life line isn't read as the hybrid's low-rolled T1. Pools made
+    with an influence (gear.tier_pools(influence=)) also read its mods back; those affixes carry "influence", and a
+    line a plain mod explains as well is read as the plain mod."""
+    index = {}   # template -> {(group, influence): [(tier, min value)]}
+    needs = {}   # (group, influence) -> its line templates
     for tier, pool in sorted(tier_pools.items()):
         for a in pool.get("affixes") or []:
             if a.get("crafted"):
                 continue
-            needs.setdefault(a["group"], set()).update(template(ln) for ln in a["lines"])
+            g = (a["group"], a.get("influence"))
+            needs.setdefault(g, set()).update(template(ln) for ln in a["lines"])
             for ln in a["lines"]:
-                rows = index.setdefault(template(ln), {}).setdefault(a["group"], [])
+                rows = index.setdefault(template(ln), {}).setdefault(g, [])
                 if not any(t == a["tier"] for t, _ in rows):
                     rows.append((a["tier"], line_value(ln)))
     best, unmatched = {}, []
@@ -173,21 +182,29 @@ def match_tiers(lines, tier_pools):
             continue
         v = line_value(line)
         pick = None
-        for group, rows in groups.items():
+        for g, rows in groups.items():
             ok = [t for t, low in rows if v is None or low is None or v >= low - 1e-9]
             tier = min(ok) if ok else max(t for t, _ in rows)
-            key = (not needs.get(group, set()) <= on_item, tier)
+            key = (not needs.get(g, set()) <= on_item, g[1] is not None, tier)
             if pick is None or key < pick[2]:
-                pick = (group, tier, key)
-        group, tier, _ = pick
-        if group not in best or tier < best[group]:
-            best[group] = tier
-    return [{"group": g, "tier": t, "crafted": False} for g, t in best.items()], unmatched
+                pick = (g, tier, key)
+        g, tier, _ = pick
+        if g not in best or tier < best[g]:
+            best[g] = tier
+    # one affix per group on a real item: a group read both plain and influenced counts once, at the better tier
+    # (the plain reading on a tie)
+    merged = {}
+    for (g, i), t in best.items():
+        if g not in merged or (t, i is not None) < (merged[g][0], merged[g][1] is not None):
+            merged[g] = (t, i)
+    return [{"group": g, "tier": t, "crafted": False, **({"influence": i} if i else {})}
+            for g, (t, i) in merged.items()], unmatched
 
 
-def estimate_lines(lines, crafted_lines, tier_pools, jewel=False):
-    """Divines for a finished rare from its mod lines (match_tiers), with each unmatched line at UNMATCHED."""
+def estimate_lines(lines, crafted_lines, tier_pools, jewel=False, base_cost=None):
+    """Divines for a finished rare from its mod lines (match_tiers), with each unmatched line at UNMATCHED.
+    base_cost as in estimate()."""
     affixes, unmatched = match_tiers(lines, tier_pools)
     affixes += [{"crafted": True} for _ in crafted_lines]
     affixes += [{"tier": 1, "weight": UNMATCHED / TIER_COST[1], "line": None, "crafted": False, "unmatched": True} for _ in unmatched]
-    return estimate(affixes, jewel=jewel), unmatched
+    return estimate(affixes, jewel=jewel, base_cost=base_cost), unmatched

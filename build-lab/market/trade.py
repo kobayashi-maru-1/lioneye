@@ -4,7 +4,7 @@
 the search (a buyer can craft them) and added at rarecost.BENCH each.
 
     t = Trade(prices)                                    # prices: ninja.Prices (league and currency rates)
-    t.price(base, explicit_lines, crafted_lines=(), local=())
+    t.price(base, explicit_lines, crafted_lines=(), local=(), influences=())
         -> {"divine", "listings", "url", "matched", "unmatched", "need", "floor", "thin", "reason"}
 
 "thin" is set when fewer than ninja.MIN_LISTINGS (3) listings match: one seller's asking price (a 700-divine
@@ -80,8 +80,9 @@ class Trade:
                     return idx[(kind, t)]
         return None
 
-    def query(self, base, explicit_lines, local=(), need=None):
-        """(query, matched, unmatched). need = how many of the stats a listing must have (None: all)."""
+    def query(self, base, explicit_lines, local=(), need=None, influences=()):
+        """(query, matched, unmatched). need = how many of the stats a listing must have (None: all). influences:
+        "Elder" ...: listings must carry them (the trade site's misc filters, e.g. elder_item)."""
         sums, order, matched, unmatched = {}, [], [], []
         for i, line in enumerate(explicit_lines):
             sid = self.stat_id(line, "explicit", i < len(local) and bool(local[i]))
@@ -102,20 +103,22 @@ class Trade:
             filters.append(f)
         group = ({"type": "and", "filters": filters} if need is None or need >= len(filters)
                  else {"type": "count", "value": {"min": need}, "filters": filters})
-        q = {"query": {"status": {"option": "online"}, "type": base, "stats": [group],
-                       "filters": {"type_filters": {"filters": {"rarity": {"option": "nonunique"}}}}},
+        flt = {"type_filters": {"filters": {"rarity": {"option": "nonunique"}}}}
+        if influences:
+            flt["misc_filters"] = {"filters": {f"{i.lower()}_item": {"option": "true"} for i in influences}}
+        q = {"query": {"status": {"option": "online"}, "type": base, "stats": [group], "filters": flt},
              "sort": {"price": "asc"}}
         return q, matched, unmatched, len(filters)
 
-    def price(self, base, explicit_lines, crafted_lines=(), local=()):
-        _, matched, unmatched, n = self.query(base, explicit_lines, local)
+    def price(self, base, explicit_lines, crafted_lines=(), local=(), influences=()):
+        _, matched, unmatched, n = self.query(base, explicit_lines, local, influences=influences)
         total = len(explicit_lines)
         if n == 0 or len(matched) < MIN_MATCHED * total:
             return {"divine": None, "listings": 0, "url": None, "matched": matched, "unmatched": unmatched,
                     "need": f"0 of {n}", "floor": False,
                     "reason": f"only {len(matched)} of {total} mods match trade stats"}
         need = n if n <= 3 else n - 1
-        q, matched, unmatched, n = self.query(base, explicit_lines, local, need)
+        q, matched, unmatched, n = self.query(base, explicit_lines, local, need, influences)
         path = urllib.parse.quote(self.league)
         res = self.ggg.call(API + f"search/{path}", q)
         if not res or "id" not in res:

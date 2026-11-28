@@ -224,11 +224,12 @@ def trade_checks(prices, log):
         local = [("Local" in (a.get("group") or "")) for a in c["affixes"] if not a["crafted"] for _ in a["lines"]]
         crafted = [l for a in c["affixes"] if a["crafted"] for l in a["lines"]]
         try:
-            r = t.price(c["base"], explicit, crafted, local)
+            r = t.price(c["base"], explicit, crafted, local, influences=[c["influence"]] if c.get("influence") else ())
         except RuntimeError as e:
             out.append({"slot": slot, "error": str(e)})
             continue
-        out.append({"slot": slot, "estimate": c.get("estimate"), "trade": r["divine"], "listings": r["listings"],
+        out.append({"slot": slot, **({"influence": c["influence"]} if c.get("influence") else {}),
+                    "estimate": c.get("estimate"), "trade": r["divine"], "listings": r["listings"],
                     "matching": r["need"], "url": r["url"], **({"floor": True} if r.get("floor") else {}),
                     **({"thin": True} if r.get("thin") else {}),
                     **({"reason": r["reason"]} if r.get("reason") else {}),

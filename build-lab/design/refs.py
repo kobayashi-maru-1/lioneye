@@ -44,6 +44,7 @@ for _sub in ("eval", "opt", "market", "backtest"):
 UA = "lioneye-build-lab/0.1"
 LIMIT = 40   # references measured per design (a popular skill can have many more)
 MEASURED = "measured.json"
+COST_MODEL = "c2"   # part of a priced measurement's cache key: bump when how rares are priced changes
 PLACEHOLDER_NAME = "Reference"   # PoB's import needs a character name; for builds crawled before names were kept
 
 
@@ -202,7 +203,7 @@ def cost(pool, prices):
         c = buildcost.price_build(pool, prices)
     except (RuntimeError, OSError) as e:
         return {"error": str(e)[:200]}
-    rares = BT.guide_rares(pool)
+    rares = BT.guide_rares(pool, prices)
     rare_total = round(sum(r["estimate"] for r in rares), 2)
     return {"total": round(c["total"] + rare_total, 2), "uniquesGems": c["total"], "rares": rare_total,
             "unpriced": len([u for u in c.get("unpriced") or [] if "trade check off" not in u])}
@@ -231,7 +232,7 @@ def measure(league, skill, prices=None, config_xml=None, metric=None, ev=None, s
         # Keyed by the file's content (a new crawl reuses names), and by day when priced (prices move).
         with open(os.path.join(folder, r["file"]), "rb") as f:
             content = hashlib.sha1(f.read()).hexdigest()[:12]
-        priced = time.strftime("%Y-%m-%d") if prices else "nocost"
+        priced = f"{time.strftime('%Y-%m-%d')}|{COST_MODEL}" if prices else "nocost"
         key = f"{r['file']}|{content}|{version}|{_config_key(config_xml)}|{metric or 'auto'}|{priced}"
         got = cache.get(key)
         if got is None:

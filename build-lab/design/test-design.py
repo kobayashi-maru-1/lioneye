@@ -322,12 +322,113 @@ def learn_checks(pool, db):
     add("learn: Spell Echo's worth is positive damage", (rows["Spell Echo"].get("damage") or 0) > 0, rows["Spell Echo"])
 
 
+GEAR_XML = """<?xml version="1.0"?><PathOfBuilding>
+<Build level="97" className="Witch" ascendClassName="None"/>
+<Items activeItemSet="1">
+<Item id="1">
+\t\t\tRarity: RARE
+\t\t\tDoom Loop
+\t\t\tAmethyst Ring
+\t\t\tElder Item
+\t\t\tItem Level: 86
+\t\t\tImplicits: 1
+\t\t\t+20% to Chaos Resistance
+\t\t\t+70 to maximum Life
+\t\t\t+25% to Global Critical Strike Multiplier
+\t\t\t{crafted}+30% to Fire Resistance
+\t\t</Item>
+<Item id="2">Rarity: UNIQUE
+Kalandra's Touch
+Ring</Item>
+<Item id="3">Rarity: RARE
+Swap Thing
+Imbued Wand
+Implicits: 0
++1 to Level of all Spell Skill Gems</Item>
+<ItemSet id="1"><Slot name="Ring 1" itemId="1"/><Slot name="Ring 2" itemId="2"/><Slot name="Weapon 1 Swap" itemId="3"/>
+<Slot name="Helmet" itemId="0"/></ItemSet>
+</Items></PathOfBuilding>"""
+
+
+def gear_learn_checks(pool, db):
+    """Phase 11: reference rares read back to mods; the common-gear rule; gear explained on a real build."""
+    import gear as R
+    import learn as L
+    from objective import Rules
+    items = L.parse(GEAR_XML, "Fireball")["items"]
+    ring = next((it for it in items if it["slot"] == "Ring 1"), {})
+    add("gear learn: rares read from indented item text, swap slots left out",
+        [it["slot"] for it in items] == ["Ring 1", "Ring 2"] and ring.get("base") == "Amethyst Ring"
+        and ring.get("influences") == ["Elder"] and items[1]["rarity"] == "UNIQUE", items)
+    L.read_gear(items, pool)
+    mods = {(m["group"], m.get("influence")) for m in ring.get("mods") or []}
+    add("gear learn: lines read back to mod groups, influence mods with their influence",
+        ("IncreasedLife", None) in mods and ("CriticalStrikeMultiplier", "Elder") in mods
+        and ring.get("unmatched") == 0, ring)
+
+    def rare(base, infl, *groups):
+        return {"slot": "Ring 1", "rarity": "RARE", "base": base, "influences": [infl] if infl else [],
+                "mods": [{"group": g[0], **({"influence": g[1]} if g[1] else {})} for g in groups]}
+    life, crit, mana = ("IncreasedLife", None), ("CriticalStrikeMultiplier", "Elder"), ("IncreasedMana", None)
+    rings = [rare("Cogwork Ring", "Elder", life, crit)] * 3 + [rare("Cogwork Ring", "Shaper", life),
+                                                               rare("Amethyst Ring", None, life, mana),
+                                                               rare("Amethyst Ring", None, mana)]
+    helmets = [{"slot": "Helmet", "rarity": "RARE", "base": "Hubris Circlet", "influences": [], "mods": []}] * 4
+    refs = [{"items": [r]} for r in rings] + [{"items": [h]} for h in helmets] + [
+        {"items": [{"slot": "Ring 2", "rarity": "UNIQUE"}]}]
+    g = L.common_gear(refs)
+    r = g["slots"].get("Ring") or {}
+    add("gear learn: a slot needs 5 rares", "Helmet" not in g["slots"] and r.get("rares") == 6
+        and r.get("uniques") == 1, g["slots"])
+    add("gear learn: base, influences and mods at half the rares or more",
+        r.get("base") == "Cogwork Ring" and r.get("influences") == ["Elder", "Shaper"]
+        and [(m["group"], m.get("influence")) for m in r.get("mods") or []] == [life, crit], r)
+    add("gear learn: popular gear most common first", [p.get("group") or p.get("name") for p in g["popular"]]
+        == ["IncreasedLife", "Cogwork Ring", "CriticalStrikeMultiplier"], g["popular"])
+    few = L.common_gear([{"items": [rare("Amethyst Ring", "Hunter", life)]}] * 2
+                        + [{"items": [rare("Amethyst Ring", None, life)]}] * 3)
+    add("gear learn: influences only when half the rares are influenced", few["slots"]["Ring"]["influences"] == []
+        and "base" in few["slots"]["Ring"], few)
+
+    # explained on a real build: a crafted ring with life and mana
+    xml, _ = C.skeleton_xml(BASE, db)
+    pool.load(xml, "Fireball")
+    data = pool.affix_pool("Amethyst Ring", tier=2)
+    pick = [next(a for a in data["affixes"] if a["group"] == grp) for grp in ("IncreasedLife", "IncreasedMana")]
+    text = R.item_text("Ring 1", "Amethyst Ring", data["implicits"], [], pick)
+    pool.apply([{"op": "equip", "slot": "Ring 1", "text": text}])
+    log = [R._record({"step": "gear", "change": "Ring 1: Amethyst Ring with ..."}, "Amethyst Ring", pick, None,
+                     False, "crafted Ring 1")]
+    rules = Rules(E.main_metric(pool.stats()), pool.stats(), start_breaks="repair")
+    before = pool.stats()
+    learned = {"popular": [{"kind": "mod", "slot": "Ring", "group": "IncreasedLife", "share": 0.9},
+                           {"kind": "base", "slot": "Ring", "name": "Cogwork Ring", "share": 0.8},
+                           {"kind": "mod", "slot": "Ring", "group": "FireResistance", "share": 0.7},
+                           {"kind": "mod", "slot": "Ring", "group": "CriticalStrikeMultiplier",
+                            "influence": "Elder", "share": 0.6},
+                           {"kind": "mod", "slot": "Helmet", "group": "IncreasedLife", "share": 0.6}]}
+    rows = L.explain_gear(pool, rules, learned, log)
+    life_row, base_row, es_row, crit_row, helm = rows
+    add("gear learn: a mod in the design is measured by taking it off", life_row.get("inDesign") is True
+        and (life_row.get("ehp") or 0) > 0 and "maximum Life" in life_row.get("name", ""), life_row)
+    add("gear learn: a base not in the design gets the rare's mods moved to it", base_row.get("inDesign") is False
+        and base_row.get("decidedBy") and base_row.get("divine") is not None, base_row)
+    add("gear learn: a missing mod goes into a free affix or replaces one of its type",
+        es_row.get("inDesign") is False and es_row.get("decidedBy") and crit_row.get("decidedBy")
+        and "Critical Strike Multiplier" in crit_row.get("name", ""), [es_row, crit_row])
+    add("gear learn: a slot without the lab's rare says so", helm.get("error") == "no crafted rare there", helm)
+    add("gear learn: explaining leaves the build as it was",
+        E.value(pool.stats(), rules.metric) == E.value(before, rules.metric)
+        and pool.stats()["player"].get("TotalEHP") == before["player"].get("TotalEHP"))
+
+
 def main():
     db = C.GameDB()
     refs_checks()
     with E.EvalPool(workers=0) as pool:
         skeleton_checks(pool, db)
         learn_checks(pool, db)
+        gear_learn_checks(pool, db)
     if "--run" in sys.argv:
         run_check(db)
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

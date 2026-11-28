@@ -178,9 +178,11 @@ class Evaluator:
     def slots(self):
         return self._call("ev_slots")
 
-    def affix_pool(self, base, ilvl=84, tier=2, roll=0.5, domain="Explicit", bench=False):
-        return self._call("ev_affix_pool", {"base": base, "ilvl": ilvl, "tier": tier, "roll": roll,
-                                            "domain": domain, "bench": bool(bench)})
+    def affix_pool(self, base, ilvl=84, tier=2, roll=0.5, domain="Explicit", bench=False, influence=None):
+        args = {"base": base, "ilvl": ilvl, "tier": tier, "roll": roll, "domain": domain, "bench": bool(bench)}
+        if influence:
+            args["influence"] = influence
+        return self._call("ev_affix_pool", args)
 
     def compatible_supports_info(self):
         return self._call("ev_compatible_supports_info")
@@ -428,8 +430,8 @@ class EvalPool:
     def slots(self):
         return self._one("slots")
 
-    def affix_pool(self, base, ilvl=84, tier=2, roll=0.5, domain="Explicit", bench=False):
-        return self._one("affix_pool", base, ilvl, tier, roll, domain, bench)
+    def affix_pool(self, base, ilvl=84, tier=2, roll=0.5, domain="Explicit", bench=False, influence=None):
+        return self._one("affix_pool", base, ilvl, tier, roll, domain, bench, influence)
 
     def compatible_supports_info(self):
         return self._one("compatible_supports_info")

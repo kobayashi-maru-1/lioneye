@@ -29,6 +29,10 @@ FLAG_LINE = re.compile(r"^(Corrupted|Mirrored|Split|Unidentified|Foil Unique.*|F
                        r"\w+ Item|Has Alt Variant.*|Selected Variant.*)$")
 
 
+INFLUENCES = ("Shaper", "Elder", "Crusader", "Redeemer", "Hunter", "Warlord")
+INFLUENCE_LINE = re.compile(r"^(" + "|".join(INFLUENCES) + r") Item$")
+
+
 RANGE_TAG = re.compile(r"\{range:([\d.]+)\}")
 RANGE = re.compile(r"\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)")
 
@@ -47,9 +51,13 @@ def resolve_ranges(line):
 
 
 def parse_item(text):
-    """PoB raw item text -> {rarity, name, base, links, implicits, explicit, crafted}."""
+    """PoB raw item text -> {rarity, name, base, links, influences, implicits, explicit, crafted}. influences:
+    what its "Elder Item"-style lines name, in INFLUENCES order."""
     lines = (text or "").replace("\r", "").split("\n")
-    out = {"rarity": None, "name": None, "base": None, "links": 0, "implicits": [], "explicit": [], "crafted": []}
+    out = {"rarity": None, "name": None, "base": None, "links": 0, "influences": [], "implicits": [], "explicit": [],
+           "crafted": []}
+    found = {m.group(1) for m in (INFLUENCE_LINE.match(l.strip()) for l in lines) if m}
+    out["influences"] = [i for i in INFLUENCES if i in found]
     if not lines or not lines[0]:
         return out
     if lines[0].startswith("Rarity:"):
@@ -113,7 +121,7 @@ def price_build(pool, prices, trade=None):
         elif trade is not None and rarity in ("RARE", "MAGIC") and info["explicit"]:
             try:
                 t = trade.price(item.get("base"), info["explicit"], info["crafted"],
-                                local_flags(item.get("type"), info["explicit"]))
+                                local_flags(item.get("type"), info["explicit"]), influences=info["influences"])
             except RuntimeError as e:
                 unpriced.append(f"{slot}: {label} (trade check failed: {e})")
                 continue

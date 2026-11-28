@@ -16,6 +16,11 @@ change only when it measures better. Reports explain why players pick what they 
 - explain(): the EXPLAIN most common keystones, notables and supports measured on a finished design: in it, what
   removing it costs (the node alone, not the branch behind it); not in it, what adding it (a node with its path) or swapping it in for the best current
   support would give, each judged with Rules.why().
+- Gear (Andy, 2026-11-28; common_gear): from every reference of the skill, whatever its class. Per slot (both
+  rings one slot) with MIN_RARES or more rares: the base at least COMMON of them share, the two most common
+  influences when at least COMMON are influenced, and the mod groups (lines read back to PoB's mods, influence
+  mods too) on at least COMMON. opt/gear.py tries the base and influences and starts its rares from the mods;
+  explain_gear() measures the EXPLAIN most common on the finished design.
 
 Each reference is read once per file content and PoB version and cached (learned.json in the refs folder).
 """
@@ -33,12 +38,17 @@ for _sub in ("eval", "opt", "market", "backtest"):
 sys.path.insert(0, HERE)
 
 MIN_REFS = 5       # Andy, 2026-11-27: fewer references are noise
+MIN_RARES = 5      # Andy, 2026-11-28: a slot is learned from 5+ reference rares
 COMMON = 0.5       # taken by at least half the group
 EXPLAIN = 10
+MAX_INFLUENCES = 2
 CACHE = "learned.json"
-PARSER = "p1"      # part of the cache key: bump when parse() changes
+PARSER = "p3"      # part of the cache key: bump when parse() or read_gear() changes
 EXCEPTIONAL = ("Empower", "Enlighten", "Enhance")   # exceptional supports: left out of a budget start
 SKIP_TYPES = ("Socket", "ClassStart", "AscendClassStart")
+GEAR_SLOTS = ("Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2",
+              "Belt")
+GEAR_GROUPS = ("Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring", "Belt")
 
 
 # ---------------- reading one reference ----------------
@@ -96,7 +106,58 @@ def parse(xml, skill):
     return {"class": b.get("className") if b is not None else None,
             "ascendancy": None if asc in (None, "", "None") else asc,
             "level": int(b.get("level") or 0) if b is not None else 0,
-            "nodes": nodes, "masteries": masteries, "supports": best}
+            "nodes": nodes, "masteries": masteries, "supports": best, "items": _items(root)}
+
+
+def _items(root):
+    """The gear of the active item set: [{slot, rarity, base?, influences?, explicit?}] (base and mods for rares
+    only; weapon swap, Ring 3, flasks and jewels left out)."""
+    import buildcost
+    items_el = root.find("Items")
+    if items_el is None:
+        return []
+    # PoB's saved XML indents item text: each line is stripped
+    texts = {i.get("id"): "\n".join(ln.strip() for ln in (i.text or "").strip().splitlines())
+             for i in items_el.findall("Item")}
+    iset = _active(items_el, "ItemSet", "activeItemSet")
+    out = []
+    for sl in (iset.findall("Slot") if iset is not None else []):
+        name, iid = sl.get("name"), sl.get("itemId")
+        if name not in GEAR_SLOTS or iid in (None, "", "0") or iid not in texts:
+            continue
+        info = buildcost.parse_item(texts[iid])
+        if not info["rarity"]:
+            continue
+        row = {"slot": name, "rarity": info["rarity"]}
+        if info["rarity"] == "RARE":
+            row.update({"base": info["base"], "influences": info["influences"], "explicit": info["explicit"]})
+        out.append(row)
+    return out
+
+
+def read_gear(items, ev, pools=None):
+    """Each rare's explicit lines read back to PoB mod groups (rarecost.match_tiers against the base's pools, with
+    its influences): adds mods [{group, influence?}] and unmatched (a count). pools: a cache across references."""
+    import gear as R
+    import rarecost
+    pools = {} if pools is None else pools
+    for it in items:
+        if it.get("rarity") != "RARE" or not it.get("base"):
+            continue
+        key = (it["base"], tuple(it.get("influences") or ()))
+        if key not in pools:
+            try:
+                pools[key] = R.tier_pools(ev, it["base"], influences=key[1])
+            except Exception:  # noqa: BLE001 - a base or influence PoB doesn't know: its mods stay unread
+                pools[key] = None
+        if pools[key] is None:
+            it["mods"], it["unmatched"] = [], len(it.get("explicit") or [])
+            continue
+        affixes, unmatched = rarecost.match_tiers(it.get("explicit") or [], pools[key])
+        it["mods"] = [{"group": a["group"], **({"influence": a["influence"]} if a.get("influence") else {})}
+                      for a in affixes]
+        it["unmatched"] = len(unmatched)
+    return items
 
 
 def profile(league, skill, ev=None, sources=None, say=None, exclude=()):
@@ -125,7 +186,7 @@ def profile(league, skill, ev=None, sources=None, say=None, exclude=()):
         if not pob_dir:
             raise RuntimeError("Path of Building isn't installed or downloadable here")
         version = E.ph().pob_version(pob_dir)
-    out, dirty = [], False
+    out, dirty, pools = [], False, {}
     for i, r in enumerate(rows):
         with open(os.path.join(folder, r["file"]), "rb") as f:
             content = hashlib.sha1(f.read()).hexdigest()[:12]
@@ -136,6 +197,7 @@ def profile(league, skill, ev=None, sources=None, say=None, exclude=()):
             try:
                 ev = ev or E.Evaluator()
                 got = parse(RF.load_xml(league, r["file"], ev), skill)
+                read_gear(got["items"], ev, pools)
             except Exception as e:  # noqa: BLE001 - lupa's LuaError too: one bad reference mustn't end a design
                 say(f"learning: {r['file']} left out ({type(e).__name__}: {str(e)[:120]})")
                 continue
@@ -236,10 +298,61 @@ def _plain(name, budget):
     return None if plain in EXCEPTIONAL else plain
 
 
+def _rank(counter):
+    return sorted(counter.items(), key=lambda kv: (-kv[1], str(kv[0])))
+
+
+def common_gear(refs, min_rares=MIN_RARES, share=COMMON):
+    """What the references' rares commonly are, per slot (both rings are one slot, "Ring"), from every reference
+    of the skill whatever its class (gear follows the skill). A slot with min_rares or more rares: {rares,
+    uniques, base? (at least `share` of the rares), baseShare?, influences (the MAX_INFLUENCES most common, when at
+    least `share` of the rares are influenced), mods [{group, influence?, share}] (on at least `share` of the
+    rares; an influence's mods only when that influence is learned)}. Returns {"refs", "slots", "popular"}:
+    popular = the EXPLAIN most common learned bases and mods, [{kind, slot, name?, group?, influence?, share}]."""
+    per = {g: {"rares": [], "uniques": 0} for g in GEAR_GROUPS}
+    for r in refs:
+        for it in r.get("items") or []:
+            g = "Ring" if it["slot"].startswith("Ring") else it["slot"]
+            if g not in per:
+                continue
+            if it["rarity"] == "RARE":
+                per[g]["rares"].append(it)
+            elif it["rarity"] in ("UNIQUE", "RELIC"):
+                per[g]["uniques"] += 1
+    slots, popular = {}, []
+    for g, d in per.items():
+        rares, n = d["rares"], len(d["rares"])
+        if n < min_rares:
+            continue
+        entry = {"rares": n, "uniques": d["uniques"]}
+        base, bc = _rank(Counter(it["base"] for it in rares))[0]
+        if bc / n >= share - 1e-9:
+            entry.update({"base": base, "baseShare": round(bc / n, 3)})
+            popular.append({"kind": "base", "slot": g, "name": base, "share": entry["baseShare"]})
+        influenced = [it for it in rares if it.get("influences")]
+        entry["influences"] = ([i for i, _ in _rank(Counter(i for it in influenced for i in it["influences"]))]
+                               [:MAX_INFLUENCES] if len(influenced) / n >= share - 1e-9 else [])
+        counts = Counter(k for it in rares for k in {(m["group"], m.get("influence")) for m in it.get("mods") or []})
+        entry["mods"] = []
+        for (group, infl), c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1] or "")):
+            if c / n < share - 1e-9 or (infl and infl not in entry["influences"]):
+                continue
+            m = {"group": group, **({"influence": infl} if infl else {}), "share": round(c / n, 3)}
+            entry["mods"].append(m)
+            popular.append({"kind": "mod", "slot": g, **m})
+        slots[g] = entry
+    # most common first; ties: bases before mods, then slot order, then the mod group
+    order = {g: i for i, g in enumerate(GEAR_GROUPS)}
+    popular.sort(key=lambda p: (-p["share"], p["kind"] != "base", order[p["slot"]], p.get("group") or ""))
+    return {"refs": len(refs), "slots": slots, "popular": popular[:EXPLAIN]}
+
+
 def learn(league, skill, cls, ascendancy, db, ev=None, links=6, budget=False, sources=None, say=None, exclude=()):
-    """profile() then common(): the learned start for a design, or {"refs", "note"} when there's too little."""
+    """profile() then common() and common_gear(): the learned start for a design ({"refs", "note"} and the gear
+    when there are too few references of the class for the tree and supports)."""
     refs = profile(league, skill, ev=ev, sources=sources, say=say, exclude=exclude)
     out = common(refs, cls, ascendancy, db, links=links, budget=budget)
+    out["gear"] = common_gear(refs)
     if sources:
         out["sourcesUsed"] = list(sources)
     return out
@@ -318,6 +431,128 @@ def explain(pool, rules, learned, keep=(), say=None):
     for row in rows:
         if row["kind"] == "support" and not row["inDesign"] and "replaces" not in row and "error" not in row:
             row["error"] = "no support it could replace"
+    return rows
+
+
+def explain_gear(pool, rules, learned_gear, log, prices=None, say=None, ilvl=84, tier=2):
+    """The popular learned bases and mods measured on the pool's finished design, with probes (nothing changes):
+    [{kind, slot, name|group, influence?, share, inDesign, decidedBy, damage, ehp, moved?, replaces?, dropped?,
+    divine?}]. A mod in the design's crafted rare: what removing it costs. Not in it: what adding it gives (into a
+    free affix, else swapped for the best mod of the same type). A base not in the design: the rare's mods moved
+    to it (those it can't roll are dropped); in it: chosen by the gear step, priced only. log: the pipeline's
+    change log (which rares are the lab's)."""
+    import budget as B
+    import gear as R
+    say = say or (lambda m: None)
+    popular = (learned_gear or {}).get("popular") or []
+    if not popular:
+        return []
+    say("why players pick the popular gear")
+    base_stats = pool.stats()
+    crafted = R.crafted_items(pool, log)
+    current = {s["slot"]: s for s in pool.slots()}
+    pools = {}
+
+    def pool_for(base, infl):
+        if (base, infl) not in pools:
+            try:
+                pools[(base, infl)] = R._pool(pool, base, ilvl, tier, None, influence=infl)
+            except ValueError:
+                pools[(base, infl)] = None
+        return pools[(base, infl)]
+
+    def text(slot, s, base, implicits, affixes, infl):
+        item = s["item"]
+        return R.item_text(slot, base, implicits, item.get("enchants") or [], affixes, ilvl,
+                           R._line(item.get("text"), "Sockets"), R._line(item.get("text"), "Quality"), infl)
+
+    def key(a):
+        return a["group"], a.get("influence")
+
+    rows, jobs = [], []   # jobs: (row, slot, [(text, replaces)], in_design)
+    for p in popular:
+        row = {k: p[k] for k in ("kind", "slot", "name", "group", "influence", "share") if k in p}
+        rows.append(row)
+        targets = ("Ring 1", "Ring 2") if p["slot"] == "Ring" else (p["slot"],)
+        have = [(t, crafted[t]) for t in targets if t in crafted]
+        if not have:
+            items = [(current.get(t) or {}).get("item") for t in targets]
+            uniq = [it for it in items if it and it.get("rarity") in R.UNIQUE_RARITIES]
+            row["error"] = "holds a unique" if uniq else "no crafted rare there"
+            continue
+        if p["kind"] == "base":
+            row["inDesign"] = any(c["base"] == p["name"] for _, (c, _s) in have)
+            slot, (c, s) = have[0]
+            infl = c.get("influence")
+            row["divine"] = B.base_cost(prices, p["name"], infl)
+            if row["inDesign"]:
+                row["note"] = "the gear step chose it"
+                continue
+            data = pool_for(p["name"], infl)
+            if data is None:
+                row["error"] = "PoB doesn't know this base" + (f" with {infl} influence" if infl else "")
+                continue
+            if data.get("type") != s["item"].get("type"):
+                row["error"] = f"a {data.get('type')}, not a {s['item'].get('type')}"
+                continue
+            rollable = {key(a) for a in data["affixes"]}
+            kept = [a for a in c["affixes"] if a["crafted"] or key(a) in rollable]
+            row["dropped"] = [" / ".join(a["lines"]) for a in c["affixes"] if a not in kept]
+            jobs.append((row, slot, [(text(slot, s, p["name"], data["implicits"], kept, infl), None)], False))
+            continue
+        want = (p["group"], p.get("influence"))
+        holder = next(((t, cs) for t, cs in have if any(key(a) == want for a in cs[0]["affixes"])), None)
+        row["inDesign"] = holder is not None
+        if holder:
+            slot, (c, s) = holder
+            row["name"] = " / ".join(next(a for a in c["affixes"] if key(a) == want)["lines"])
+            rest = [a for a in c["affixes"] if key(a) != want]
+            jobs.append((row, slot, [(text(slot, s, c["base"], s["item"].get("implicits") or [], rest,
+                                          c.get("influence")), None)], True))
+            continue
+        slot, (c, s) = have[0]
+        infl = c.get("influence")
+        if p.get("influence") and infl and infl != p["influence"]:
+            row["error"] = f"the design's rare is {infl}-influenced"
+            continue
+        infl = p.get("influence") or infl
+        data = pool_for(c["base"], infl)
+        new = sorted((a for a in (data or {}).get("affixes") or [] if key(a) == want and not a["crafted"]),
+                     key=lambda a: a["tier"])
+        if not new:
+            row["error"] = f"{c['base']} can't roll it"
+            continue
+        new = new[0]
+        row["name"] = " / ".join(new["lines"])
+        old = c["affixes"]
+        options = []
+        if R._fits(new, old, 3, 3, 1):
+            options.append((old + [new], None))
+        for j, a in enumerate(old):
+            others = old[:j] + old[j + 1:]
+            if a.get("type") == new.get("type") and R._fits(new, others, 3, 3, 1):
+                options.append((others[:j] + [new] + others[j:], " / ".join(a["lines"])))
+        if not options:
+            row["error"] = "no mod it could replace"
+            continue
+        implicits = s["item"].get("implicits") or []
+        jobs.append((row, slot, [(text(slot, s, c["base"], implicits, o, infl), rep) for o, rep in options], False))
+    specs = [{"item": {"slot": slot, "text": t}} for _, slot, opts, _ in jobs for t, _ in opts]
+    results = iter(pool.probe(specs) if specs else [])
+    for row, _, opts, in_design in jobs:
+        best = None
+        for (_, rep), r in zip(opts, [next(results) for _ in opts]):
+            if "error" in r:
+                row.setdefault("error", r["error"][:160])
+                continue
+            if best is None or rules.better(r, best[0]):
+                best = (r, rep)
+        if best is None:
+            continue
+        row.pop("error", None)
+        row.update(rules.why(best[0], base_stats) if in_design else rules.why(base_stats, best[0]))
+        if best[1]:
+            row["replaces"] = best[1]
     return rows
 
 
