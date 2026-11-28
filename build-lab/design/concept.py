@@ -35,7 +35,10 @@ Spec (JSON):
                 defence of that kind, usable at the level, drop-only bases left out; default es)
   items         per-slot overrides, same forms as weapon: {"Helmet": {"unique": "Devoto's Devotion"}, "Belt":
                 "Stygian Vise"}
-  groups        other gem groups: [{"slot": "Helmet", "gems": ["Herald of Ice", "Hatred"]}]
+  spectre       the spectre a Raise Spectre main skill raises: a name ("Wretched Defiler") or PoB's id. Required
+                for Raise Spectre (reference builds can't say which one players raise)
+  groups        other gem groups: [{"slot": "Helmet", "gems": ["Herald of Ice", "Hatred"]}]; a group with Raise
+                Spectre names its "spectre" too
   flasks        up to 5 flask bases, {"unique": ...} or "none" (an empty slot); default life, quicksilver,
                 granite/jade, silver, basalt
   config        PoB config vars: {"enemyIsBoss": "Pinnacle", "useFrenzyCharges": true}
@@ -55,6 +58,8 @@ Spec (JSON):
                 stay); slots where 5+ reference rares share a base, influences or mods have the gear step try that
                 base and those influences and start its rares from those mods; the optimizers then try to beat
                 them. false: grow from the class start, spec supports
+Minion gems count PoB's own limit for them (the number of spectres, Raging Spirits ...), which Full DPS multiplies
+by; the report's minionCounts lists them (countsChanged: what loading a build changed).
 """
 import argparse
 import base64
@@ -268,6 +273,16 @@ def check_spec(spec):
         raise ValueError("unique_source needs a unique_candidates list to describe (without one the crawl is used)")
     if "learn" in spec and not isinstance(spec["learn"], bool):
         raise ValueError("learn must be true or false")
+    for where, s, gems in [("the spec", spec, [spec["main_skill"]])] + [
+            (f"groups[{i}]", g, g.get("gems") or []) for i, g in enumerate(spec.get("groups") or []) if isinstance(g, dict)]:
+        if "spectre" in s and not (isinstance(s["spectre"], str) and s["spectre"].strip()):
+            raise ValueError(f"{where}: spectre must be a spectre's name, e.g. \"Wretched Defiler\"")
+        spectre_gem = any(isinstance(x, str) and x.strip().lower() == "raise spectre" for x in gems)
+        if s.get("spectre") and not spectre_gem:
+            raise ValueError(f"{where}: spectre is only for a Raise Spectre skill")
+        if spectre_gem and not s.get("spectre"):
+            raise ValueError(f"{where}: Raise Spectre needs 'spectre', the spectre it raises (e.g. \"Wretched "
+                             "Defiler\"): the references can't tell which one players raise")
 
 
 def plan_items(spec, db):
@@ -385,6 +400,16 @@ def skeleton_xml(spec, db, unique_text=None):
         group(g.get("slot") or "", g["gems"])
     ET.SubElement(root, "Config", activeConfigSet="1").append(ET.Element("ConfigSet", id="1", title="Default"))
     return ET.tostring(root, encoding="unicode", xml_declaration=True), uniques
+
+
+def spectre_ops(spec):
+    """Apply ops that set the spectres the spec names: the main group's, then each extra group's (the skeleton
+    puts the main group first and the extra groups after it, in order)."""
+    ops = [{"op": "spectre", "name": spec["spectre"], "group": "main"}] if spec.get("spectre") else []
+    for i, g in enumerate(spec.get("groups") or []):
+        if isinstance(g, dict) and g.get("spectre"):
+            ops.append({"op": "spectre", "name": g["spectre"], "group": i + 2})
+    return ops
 
 
 def pob_code(xml):
@@ -647,6 +672,8 @@ def complete(spec=None, xml=None, main_skill=None, cls=None, ascendancy=None, bu
     design_cost = None
     with E.EvalPool(workers=E.default_workers() if workers is None else workers) as pool:
         start = pool.load(xml, main_skill)
+        if spec is not None and spectre_ops(spec):
+            pool.apply(spectre_ops(spec))
         # Uniques: PoB's own item text, equipped on the loaded build; charged at their poe.ninja price.
         for u in uniques:
             info = pool.unique_text(u["name"], u.get("base"))
@@ -689,6 +716,11 @@ def complete(spec=None, xml=None, main_skill=None, cls=None, ascendancy=None, bu
             "warnings": final.get("warnings") or [], "points": pool.points(),
             "gems": [{"slot": g.get("slot"), "gems": [x["name"] for x in g["gems"] if x.get("enabled", True)]}
                      for g in pool.groups() if g["enabled"] and not g.get("source")],
+            **({"countsChanged": start["counts"]} if start.get("counts") else {}),
+            "minionCounts": [{"slot": g.get("slot"), "gem": x["name"], "count": x.get("count") or 1,
+                              **({"spectre": x["spectre"]} if x.get("spectre") else {})}
+                             for g in pool.groups() if g["enabled"] and not g.get("source")
+                             for x in g["gems"] if (x.get("count") or 1) > 1 or x.get("spectre")],
             "changes": len(log),
         }
         if unique_info is not None:
@@ -782,6 +814,9 @@ def main():
             pool.load(xml, spec["main_skill"])
             xml, _ = skeleton_xml(spec, db, unique_text=lambda n, b: pool.unique_text(n, b)["text"])
             pool.load(xml, spec["main_skill"])
+            if spectre_ops(spec):
+                pool.apply(spectre_ops(spec))
+                xml = pool.save_xml()
         out = args.out or os.path.join(_downloads(), f"concept-{slug(spec['name'])}-skeleton.xml")
         with open(out, "w", encoding="utf-8") as f:
             f.write(xml)

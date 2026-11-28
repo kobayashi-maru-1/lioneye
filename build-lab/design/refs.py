@@ -45,6 +45,8 @@ UA = "lioneye-build-lab/0.1"
 LIMIT = 40   # references measured per design (a popular skill can have many more)
 MEASURED = "measured.json"
 COST_MODEL = "c2"   # part of a priced measurement's cache key: bump when how rares are priced changes
+MEASURE = "m2"      # part of every measurement's cache key: bump when how builds are measured changes (m2:
+                    # minion gems count PoB's limit)
 PLACEHOLDER_NAME = "Reference"   # PoB's import needs a character name; for builds crawled before names were kept
 
 
@@ -189,7 +191,8 @@ def measure_one(league, name, skill, ev, prices=None, config_xml=None, metric=No
     out = {"metric": m, "value": v if isinstance(v, (int, float)) else None, "TotalEHP": p.get("TotalEHP"),
            "Life": p.get("Life"), "EnergyShield": p.get("EnergyShield"),
            "res": {k: p.get(k) for k in ("FireResist", "ColdResist", "LightningResist", "ChaosResist")},
-           "warnings": st.get("warnings") or [], "pobVersion": res.get("pobVersion")}
+           "warnings": st.get("warnings") or [], "pobVersion": res.get("pobVersion"),
+           **({"countsChanged": res["counts"]} if res.get("counts") else {})}
     if prices is not None:
         out["cost"] = cost(ev, prices)
     return out
@@ -233,7 +236,7 @@ def measure(league, skill, prices=None, config_xml=None, metric=None, ev=None, s
         with open(os.path.join(folder, r["file"]), "rb") as f:
             content = hashlib.sha1(f.read()).hexdigest()[:12]
         priced = f"{time.strftime('%Y-%m-%d')}|{COST_MODEL}" if prices else "nocost"
-        key = f"{r['file']}|{content}|{version}|{_config_key(config_xml)}|{metric or 'auto'}|{priced}"
+        key = f"{r['file']}|{content}|{version}|{MEASURE}|{_config_key(config_xml)}|{metric or 'auto'}|{priced}"
         got = cache.get(key)
         if got is None:
             say(f"references: {skill} {i + 1}/{len(refs)}")

@@ -238,6 +238,13 @@ docstring.
 `keep_supports` in the spec holds supports the gem optimizer never replaces (`Ballista Totem`, `Trap`): the ones
 that decide how the skill is used.
 
+**Minions:** PoB's full DPS multiplies each skill by its gem's count, a number PoB leaves to the user. Every
+minion gem's count is set to PoB's own limit for it (spectres, Raging Spirits, relics), after every load and
+change, for designs, references and guides alike (a guide's count above the limit comes down; the back-test
+lists it in `countsChanged`). Probes that change the main skill's limit are corrected by the difference, so the
+optimizers value "+1 maximum spectres". Raise Spectre needs `spectre` in the spec (a name like "Wretched
+Defiler"): ladder references can't say which spectre players raise. The report's `minionCounts` lists them.
+
 **The report:**
 - numbers, and the rules still broken;
 - PoB's warnings;

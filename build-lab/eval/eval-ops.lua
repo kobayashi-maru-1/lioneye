@@ -64,6 +64,152 @@ local function recalc()
   if err then fail("PoB's calculation failed: " .. err) end
 end
 
+-- ---------- minion counts ----------
+-- PoB's Full DPS multiplies each skill by its gem's manual count. Andy, 2026-11-28: a minion gem's count is PoB's
+-- own limit for it (ActiveMinionLimit), for designs, references and guides alike. Gems of the same minion skill
+-- share the limit: the main skill's gem (else the first) gets it, the others keep theirs.
+
+local countLog = { }   -- counts changed since the last ev_take_counts: {skill, from, to}
+
+-- The socketed gem behind an active skill (what PoB's Full DPS reads the count from), or nil.
+local function gemOf(activeSkill)
+  local g = activeSkill.socketGroup
+  if not g or g.source or not activeSkill.activeEffect then return nil end
+  local ge = activeSkill.activeEffect.grantedEffect
+  for _, inst in ipairs(g.gemList or { }) do
+    local gd = inst.gemData
+    if gd and ((gd.grantedEffect == ge and not ge.support) or gd.secondaryGrantedEffect == ge
+               or (gd.vaalGem and (gd.grantedEffectList[1] == ge or gd.grantedEffectList[2] == ge))) then
+      return inst
+    end
+  end
+end
+
+-- PoB's limit for a minion skill (CalcOffence's ActiveMinionLimit), or nil for skills without one.
+local function minionLimit(env, activeSkill)
+  local md = activeSkill.minion and activeSkill.minion.minionData
+  if not md or not md.limit or activeSkill.skillFlags and activeSkill.skillFlags.disable then return nil end
+  local ok, lim = pcall(function()
+    return env.modDB:Override(nil, md.limit) or (calcLib.val(activeSkill.skillModList, md.limit, activeSkill.skillCfg)
+      * activeSkill.skillModList:More(activeSkill.skillCfg, "ActiveMinionLimit"))
+  end)
+  lim = ok and tonumber(lim) and math.floor(lim) or nil
+  return lim and lim >= 1 and lim or nil
+end
+
+-- Skills that hit themselves as well as summoning: PoB multiplies their own hit by the count too unless its
+-- "count skill damage once" option is on (ConfigOptions.lua), so that option goes on with the count.
+local COUNTED_ONCE = { { "Absolution", "absolutionSkillDamageCountedOnce" },
+                       { "Dominating Blow", "dominatingBlowSkillDamageCountedOnce" },
+                       { "Holy Strike", "holyStrikeSkillDamageCountedOnce" } }
+
+local function countOnce(name)
+  local ct = B().configTab
+  for _, c in ipairs(COUNTED_ONCE) do
+    if name:find(c[1], 1, true) and ct.varControls[c[2]] then
+      local set = ct.configSets[ct.activeConfigSetId]
+      if set.input[c[2]] ~= true then
+        set.input[c[2]] = true
+        ct.input = set.input
+        ct:BuildModList()
+        countLog[#countLog + 1] = { skill = name, config = c[2] }
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- Minion gems that share one limit (two Raise Spectre groups, a skill and its transfigured version, golems of
+-- different types) split it: the leader (the main skill, else the first) gets what the others leave, at least 1;
+-- the others keep their counts, cut down only where together they'd leave the leader nothing. A Vaal gem holds
+-- two skills: the first one seen sets its count. mainOthers: what the main skill's sharers hold (for countFix).
+local mainOthers = 0
+
+local function setCount(inst, name, n)
+  if (inst.count or 1) == n then return false end
+  countLog[#countLog + 1] = { skill = name, from = inst.count or 1, to = n }
+  inst.count = n
+  return true
+end
+
+-- Returns true when a count or option moved.
+local function syncMinionCounts()
+  local env = B().calcsTab.mainEnv
+  if not env or not env.player or not env.player.activeSkillList then return false end
+  local list, main = { }, env.player.mainSkill
+  if main then list[1] = main end
+  for _, s in ipairs(env.player.activeSkillList) do if s ~= main then list[#list + 1] = s end end
+  local groups, order, seenInst = { }, { }, { }
+  for _, s in ipairs(list) do
+    local inst = gemOf(s)
+    -- only gems Full DPS counts (and the main skill): another group's count multiplies nothing, so it takes no share
+    local counted = s == main or (s.socketGroup and s.socketGroup.includeInFullDPS)
+    local lim = inst and counted and not seenInst[inst] and minionLimit(env, s)
+    if lim then
+      seenInst[inst] = true
+      local key = s.minion.minionData.limit
+      if not groups[key] then groups[key] = { }; order[#order + 1] = key end
+      table.insert(groups[key], { s = s, inst = inst, lim = lim, name = s.activeEffect.grantedEffect.name })
+    end
+  end
+  local moved = false
+  mainOthers = 0
+  for _, key in ipairs(order) do
+    local g = groups[key]
+    local lead, avail, others = g[1], g[1].lim - 1, 0
+    for i = 2, #g do
+      local n = math.min(g[i].inst.count or 1, math.max(1, avail))
+      moved = setCount(g[i].inst, g[i].name, n) or moved
+      avail, others = avail - n, others + n
+    end
+    local n = math.max(1, lead.lim - others)
+    moved = setCount(lead.inst, lead.name, n) or moved
+    if lead.s == main then mainOthers = others end
+    if n > 1 and countOnce(lead.name) then moved = true end
+  end
+  return moved
+end
+
+local function recalcCounted()
+  recalc()
+  if syncMinionCounts() then recalc() end
+end
+
+-- Sync after a load (the Python side calls it); returns the counts changed since the last call and clears them.
+function ev_sync_counts()
+  if syncMinionCounts() then recalc() end
+  local out = countLog
+  countLog = { }
+  return dkjson.encode(out)
+end
+
+function ev_take_counts()
+  local out = countLog
+  countLog = { }
+  return dkjson.encode(out)
+end
+
+-- A probe that changes the main skill's limit (a "+1 maximum spectres" item, a gem level) keeps the gem's count,
+-- so Full DPS is corrected by the difference: (limit - count) x the minion's damage.
+local function countFix(out)
+  local env = B().calcsTab.mainEnv
+  local main = env and env.player and env.player.mainSkill
+  local inst = main and gemOf(main)
+  local lim = tonumber(out.ActiveMinionLimit)
+  if not inst or not lim or not main.minion or not main.socketGroup.includeInFullDPS then return 0 end
+  if inst.gemData and inst.gemData.vaalGem then return 0 end   -- two skills share the gem's count: left alone
+  local m = out.Minion or { }
+  local dps = tonumber(m.TotalDPS)
+  if not dps or dps ~= dps then return 0 end
+  -- what Full DPS multiplies by the count for a minion skill (Calcs.lua): hits, poison and impale; then culling
+  local poison, impale = tonumber(m.PoisonDPS) or 0, tonumber(m.ImpaleDPS) or 0
+  dps = dps + (poison > 0 and (tonumber(m.TotalPoisonDPS) or 0) or 0) + (impale > 0 and impale or 0)
+  local cull = tonumber(out.CullMultiplier) or 1
+  local target = math.max(1, math.floor(lim) - mainOthers)
+  return (target - (inst.count or 1)) * dps * math.max(1, cull)
+end
+
 local function calculator()
   if not ev_calc then
     local b = B()
@@ -139,6 +285,10 @@ local function pick(out, keys, minionKeys)
   if out.Minion and minionKeys then
     res.minion = { }
     for _, k in ipairs(minionKeys) do res.minion[k] = num(out.Minion[k]) end
+  end
+  if res.player.FullDPS then
+    local okFix, fix = pcall(countFix, out)
+    if okFix and fix ~= 0 then res.player.FullDPS = math.max(0, res.player.FullDPS + fix) end
   end
   res.violations = violations(out)
   return res
@@ -498,6 +648,44 @@ function ops.config(op)
   ct:BuildModList()
 end
 
+-- The spectre a group's Raise Spectre gems raise: by PoB's id or by name ("Wretched Defiler"; several ids with
+-- one name: the first by id). Added to the build's spectre library. op: {name, group? ("main" or an index)}.
+local function spectreId(name)
+  if type(name) ~= "string" or name == "" then fail("a spectre name is needed") end
+  if data.spectres[name] then return name end
+  local want, ids, close = name:lower(), { }, { }
+  for id, m in pairs(data.spectres) do
+    local n = (m.name or ""):lower()
+    if n == want then ids[#ids + 1] = id
+    elseif n:find(want, 1, true) or want:find(n, 1, true) then close[#close + 1] = m.name end
+  end
+  table.sort(ids)
+  if ids[1] then return ids[1] end
+  table.sort(close)
+  local hint = #close > 0 and (" (close: " .. table.concat(close, ", ", 1, math.min(5, #close)) .. ")") or ""
+  fail("no spectre named '" .. name .. "'" .. hint)
+end
+
+function ops.spectre(op)
+  local b = B()
+  local id = spectreId(op.name)
+  local g = group(op.group or "main")
+  local found = false
+  for _, inst in ipairs(g.gemList) do
+    local ge = inst.gemData and inst.gemData.grantedEffect
+    if ge and ge.id == "RaiseSpectre" then
+      inst.skillMinion, inst.skillMinionCalcs = id, id
+      inst.skillMinionSkill, inst.skillMinionSkillCalcs = 1, 1   -- the new spectre's first skill
+      found = true
+    end
+  end
+  if not found then fail("skill group " .. tostring(op.group or "main") .. " has no Raise Spectre gem") end
+  local have = false
+  for _, s in ipairs(b.spectreList) do if s == id then have = true end end
+  if not have then table.insert(b.spectreList, id) end
+  b.skillsTab:ProcessSocketGroup(g)
+end
+
 -- ops: JSON list of {op = "...", ...}; allowMainChange: JSON bool. All-or-nothing: on a bad op, a calc error,
 -- or (unless allowed) a different main skill afterwards, the build is restored and the error returned.
 -- Returns JSON {ok = true} or {error = msg}.
@@ -520,7 +708,7 @@ function ev_apply(opsJson, allowMainChangeJson)
       if not fn then fail("unknown op '" .. tostring(op.op) .. "'") end
       fn(op)
     end
-    recalc()
+    recalcCounted()
     local after = mainSkillName()
     if not allowMainChange and after ~= before then
       fail("the main skill changed from " .. tostring(before) .. " to " .. tostring(after)
@@ -530,6 +718,7 @@ function ev_apply(opsJson, allowMainChangeJson)
   if ok then return dkjson.encode({ ok = true }) end
   -- Restore the build as it was. If that fails the build is gone: report it as lost (the caller must reload).
   takePrompt()
+  countLog = { }   -- the failed changes' count moves are undone with the build
   local okLoad, loadErr = pcall(loadBuildFromXML, snapshot, "ev-snapshot")
   local restoreErr = (not okLoad and tostring(loadErr)) or takePrompt()
   added = addedBefore
@@ -636,7 +825,10 @@ function ev_groups()
     local gems = { }
     for j, inst in ipairs(g.gemList) do
       gems[j] = { index = j, name = inst.nameSpec, level = inst.level, quality = inst.quality,
-                  enabled = inst.enabled ~= false,
+                  enabled = inst.enabled ~= false, count = inst.count or 1,
+                  -- PoB sets skillMinion on every minion gem; only Raise Spectre's is a chosen spectre
+                  spectre = inst.gemData and inst.gemData.grantedEffect and inst.gemData.grantedEffect.id == "RaiseSpectre"
+                            and inst.skillMinion or nil,
                   support = inst.gemData and inst.gemData.grantedEffect.support and true or false }
     end
     -- source: set for groups PoB makes for skills granted by items, the tree or config (not socketed gems)
@@ -913,6 +1105,7 @@ end
 -- After loading a new build, forget items added to the previous one.
 function ev_reset()
   added = { }
+  countLog = { }
   ev_calc = nil
   launch.promptMsg = nil
 end

@@ -116,6 +116,11 @@ def read_guide(pool, b, xml, prices, db=None):
              "stats": snapshot(stats, metric), "warnings": stats.get("warnings") or []}
     guide["deliverySupports"] = [g["name"] for g in live if g.get("support") and db is not None
                                  and is_delivery(db, g["name"])]
+    spectre = next((x["spectre"] for x in main["gems"] if x.get("spectre") and x.get("enabled", True)), None)
+    if spectre and (start.get("mainSkill") or "").lower() == "raise spectre":   # the spec's spectre is the main skill's
+        guide["spectre"] = spectre
+    if start.get("counts"):   # minion gems now count PoB's limit (Andy, 2026-11-28), the guide's too
+        guide["countsChanged"] = start["counts"]
     guide["rares"] = guide_rares(pool, prices)
     guide["rareCost"] = round(sum(r["estimate"] for r in guide["rares"]), 3)
     if prices is not None:
@@ -332,7 +337,7 @@ def budget_spec(pool_slots, guide, db):
             "level": guide["level"], "main_skill": guide["mainSkill"], "links": max(1, min(6, guide["links"])),
             "main_slot": guide["mainSlot"] or "Body Armour", "weapon": weapon, "offhand": off or "none",
             "defence": defence, "groups": guide["otherGroups"], "supports": guide["deliverySupports"],
-            "keep_supports": guide["deliverySupports"]}
+            "keep_supports": guide["deliverySupports"], **({"spectre": guide["spectre"]} if guide.get("spectre") else {})}
 
 
 def other_groups(pool):
@@ -342,7 +347,8 @@ def other_groups(pool):
             continue
         gems = [x["name"] for x in g["gems"] if x.get("name") and x.get("enabled", True)]
         if gems and any(not x.get("support") for x in g["gems"] if x.get("name")):
-            out.append({"slot": g.get("slot") or "", "gems": gems})
+            spectre = next((x["spectre"] for x in g["gems"] if x.get("spectre") and x.get("enabled", True)), None)
+            out.append({"slot": g.get("slot") or "", "gems": gems, **({"spectre": spectre} if spectre else {})})
     return out
 
 

@@ -44,7 +44,7 @@ OPS_LUA = os.path.join(HERE, "eval-ops.lua")
 
 _ph = None
 
-EXTRA_KEYS = ("ReqStr", "ReqDex", "ReqInt", "ReqOmni", "Omni", "ChaosResist", "LifeUnreserved", "ManaUnreserved",
+EXTRA_KEYS = ("ActiveMinionLimit", "ReqStr", "ReqDex", "ReqInt", "ReqOmni", "Omni", "ChaosResist", "LifeUnreserved", "ManaUnreserved",
               "FireTakenHitMult", "ColdTakenHitMult", "LightningTakenHitMult", "ChaosTakenHitMult",
               "FireEnemyDamage", "ColdEnemyDamage", "LightningEnemyDamage", "ChaosEnemyDamage",
               "FireTakenDamage", "ColdTakenDamage", "LightningTakenDamage", "ChaosTakenDamage",
@@ -137,8 +137,14 @@ class Evaluator:
             if err:
                 raise RuntimeError(f"PoB's calculation failed after choosing {main_skill}: {err}")
         self.pob.g.ev_calc = None
+        # minion gems count PoB's limit (eval-ops.lua syncMinionCounts); counts: what that changed
+        counts = self._call("ev_sync_counts")
+        err = self.pob._prompt_error()
+        if err:
+            raise RuntimeError(f"PoB's calculation failed after setting minion counts: {err}")
         return {"pobVersion": self.pob.version, "mainSkill": self.pob.main_skill(),
-                "issues": list(self.pob.issues), "stats": self.stats()}
+                "issues": list(self.pob.issues), "counts": counts if isinstance(counts, list) else [],
+                "stats": self.stats()}
 
     def stats(self):
         res = _norm(self._call("ev_stats", self.keys, self.minion_keys))

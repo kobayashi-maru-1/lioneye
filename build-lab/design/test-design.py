@@ -422,6 +422,65 @@ def gear_learn_checks(pool, db):
         and pool.stats()["player"].get("TotalEHP") == before["player"].get("TotalEHP"))
 
 
+def minion_checks(pool, db):
+    """Phase 12: the spec's spectre, minion counts at PoB's limit, probes valuing a limit change."""
+    spec = {**BASE, "main_skill": "Raise Spectre", "supports": ["Minion Damage"]}
+    add("minions: Raise Spectre without a spectre is refused", refused(spec, db, "needs 'spectre'"))
+    add("minions: a group with Raise Spectre needs one too",
+        refused({**BASE, "groups": [{"slot": "Helmet", "gems": ["Raise Spectre"]}]}, db, "groups[0]"))
+    spec = {**spec, "spectre": "Wretched Defiler"}
+    xml, _ = C.skeleton_xml(spec, db)
+    pool.load(xml, "Raise Spectre")
+    pool.apply(C.spectre_ops(spec))
+    main = next(g for g in pool.groups() if g["main"])
+    gem = next(x for x in main["gems"] if x["name"] == "Raise Spectre")
+    lim = pool.stats()["player"].get("ActiveMinionLimit")
+    add("minions: the spec's spectre is raised", (gem.get("spectre") or "").startswith("Metadata/Monsters/Revenant"),
+        gem)
+    add("minions: the gem counts PoB's limit", lim and gem.get("count") == lim,
+        f"{gem} limit {lim}")
+    before = pool.stats()["player"]["FullDPS"]
+    one = gem["count"]
+    amulet = "Rarity: RARE\nT\nOnyx Amulet\nImplicits: 0\n+1 to maximum number of Spectres"
+    plain = "Rarity: RARE\nT\nOnyx Amulet\nImplicits: 0\n+10 to Strength"
+    more, same = (r["player"]["FullDPS"] for r in pool.probe([{"item": {"slot": "Amulet", "text": amulet}},
+                                                             {"item": {"slot": "Amulet", "text": plain}}]))
+    add("minions: a probe that raises the limit is worth one more minion",
+        abs(more / max(same, 1e-9) - (one + 1) / one) < 0.02, f"{more} vs {same}, count {one}, before {before}")
+    pool.apply([{"op": "equip", "slot": "Amulet", "text": amulet}])
+    gem2 = next(x for g in pool.groups() if g["main"] for x in g["gems"] if x["name"] == "Raise Spectre")
+    add("minions: applying it raises the count", gem2["count"] == one + 1
+        and abs(pool.stats()["player"]["FullDPS"] - more) / max(more, 1) < 0.02, gem2)
+    two = {**spec, "groups": [{"slot": "Helmet", "gems": ["Raise Spectre"], "spectre": "Wretched Defiler"}]}
+    xml, _ = C.skeleton_xml(two, db)
+    pool.load(xml, "Raise Spectre")
+    pool.apply(C.spectre_ops(two))
+    counts = [x["count"] for g in pool.groups() for x in g["gems"] if x["name"] == "Raise Spectre"]
+    lim2 = pool.stats()["player"].get("ActiveMinionLimit")
+    add("minions: a gem outside Full DPS takes no share of the limit", counts == [lim2, 1], f"{counts} limit {lim2}")
+    # the helmet group counted in Full DPS too: the limit is split, the main gem taking what's left
+    xml = xml.replace('slot="Helmet" mainActiveSkill="1" mainActiveSkillCalcs="1" includeInFullDPS="false"',
+                      'slot="Helmet" mainActiveSkill="1" mainActiveSkillCalcs="1" includeInFullDPS="true"')
+    pool.load(xml, "Raise Spectre")
+    pool.apply(C.spectre_ops(two))
+    counts = [x["count"] for g in pool.groups() for x in g["gems"] if x["name"] == "Raise Spectre"]
+    add("minions: two gems sharing a limit split it, the main one taking the rest",
+        lim2 and sum(counts) == lim2 and counts[0] == lim2 - 1, f"{counts} limit {lim2}")
+    add("minions: a spectre on a skill that isn't Raise Spectre is refused",
+        refused({**BASE, "spectre": "Wretched Defiler"}, db, "only for a Raise Spectre"))
+    srs = {**BASE, "main_skill": "Summon Raging Spirit", "supports": ["Minion Damage"]}
+    xml, _ = C.skeleton_xml(srs, db)
+    r = pool.load(xml, "Summon Raging Spirit")
+    gem = next(x for g in pool.groups() if g["main"] for x in g["gems"] if x["name"] == "Summon Raging Spirit")
+    add("minions: other minion gems count their limit and name no spectre",
+        gem.get("count", 1) > 1 and not gem.get("spectre") and r.get("counts"), (gem, r.get("counts")))
+    try:
+        pool.apply([{"op": "spectre", "name": "No Such Spectre"}])
+        add("minions: an unknown spectre is refused", False)
+    except ValueError as e:
+        add("minions: an unknown spectre is refused", "no spectre named" in str(e), str(e))
+
+
 def main():
     db = C.GameDB()
     refs_checks()
@@ -429,6 +488,7 @@ def main():
         skeleton_checks(pool, db)
         learn_checks(pool, db)
         gear_learn_checks(pool, db)
+        minion_checks(pool, db)
     if "--run" in sys.argv:
         run_check(db)
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

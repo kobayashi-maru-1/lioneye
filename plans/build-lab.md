@@ -4,7 +4,7 @@ Andy asks Claude (Claude Code or a claude.ai chat) to design a build. Claude ask
 defences, proposes concepts from a game database, completes them with optimizers that run headless Path of
 Building, and returns 2–3 finished options with PoB codes, numbers, cost and blind spots.
 
-Status: phases 1–7 built 2026-11-25; phases 8–9 built 2026-11-26; the Covens ladder crawl ended 2026-11-27 with 301 reference builds; phase 10 (learn from similar builds) built 2026-11-27; phase 11 (learn gear from references) built 2026-11-28.
+Status: phases 1–7 built 2026-11-25; phases 8–9 built 2026-11-26; the Covens ladder crawl ended 2026-11-27 with 301 reference builds; phase 10 (learn from similar builds) built 2026-11-27; phase 11 (learn gear from references) and phase 12 (minion damage) built 2026-11-28.
 
 ## Decisions
 
@@ -37,6 +37,7 @@ Status: phases 1–7 built 2026-11-25; phases 8–9 built 2026-11-26; the Covens
 | 9 | Reference builds: ladder characters and web guides of the same skill; every design compared with them | Done; 301 ladder builds |
 | 10 | Learn from similar builds: start from the skill's common passives and supports; explain popular choices | Done |
 | 11 | Learn gear from references: bases, common mods, influence mods (priced from poe.ninja); explain them | Done |
+| 12 | Minion damage: minion counts at PoB's limit everywhere; the spec names the spectre | Done |
 
 ## Lab notebook (phase 6): what the designer learns and remembers
 
@@ -599,7 +600,7 @@ other six tried no uniques and match their earlier runs.
 Budget mode's limits (phase 7) and thin per-skill coverage decide these results, not the crawl. The poe.ninja
 browser step covers coverage for real designs; the back-test can't use it.
 
-**Next:** phases 10 and 11 (below) are done; see their results.
+**Next:** phases 10–12 (below) are done; see their results.
 
 ## Phase 10 plan: learn from similar builds
 
@@ -766,6 +767,67 @@ candidates with learned-mod seeds, the report's `learned.gear`, influence throug
 Learning gear picks up the bases and mods PoB can value (gem levels, minion damage, ES); most popular choices
 it can't value are loot (rarity), movement speed and Cogwork's affix rules. The gap to the guides is still the
 budget's uniques and, for minions, the spectre model.
+
+## Phase 12 plan: minion damage
+
+Why budget minion designs do 0.1–3.5% of their guides' damage:
+- **Count:** PoB's full DPS multiplies each skill by the gem's manual `count`. Lab designs leave it at 1 (one
+  spectre, one Raging Spirit); guides set it (Defiler 11, SRS 20, Holy Relic 3). PoB computes the real limit
+  (`ActiveMinionLimit`) but never uses it for the count; the Defiler guide's 11 is above PoB's limit of 6.
+- **Spectre:** the skeleton never picks one, so Raise Spectre raises PoB's default (Summoned Phantasm). Ladder
+  references can't say which spectre players raise: GGG's character data leaves it out.
+
+Andy (2026-11-28): the count is **PoB's limit everywhere** (designs, references, guides), and the report says when
+it changed a count; the **spec names the spectre**, asked in the design interview; the back-test copies the
+guide's; a Raise Spectre design without one stops and says so.
+
+**How:**
+- After every load and every applied change, each minion gem's count is set to its PoB limit (recalculated once
+  when a count moved). Several gems of the same minion skill share its limit: the main group's (else the first)
+  gets it, the others keep theirs. Probes that change the main skill's limit (a "+1 maximum spectres" item, a
+  gem level) correct full DPS by the difference, so the search values them.
+- Spec `spectre` (a name like "Wretched Defiler", or PoB's id); `groups` entries may name one too. An unknown
+  name is refused with a few close names.
+- Reference measurements are cached under a new key (their counts change).
+
+**Tasks:**
+1. PoB side: count sync after load/apply (with what changed), the probe correction, a `spectre` apply op.
+2. `concept.py`: the spec's `spectre`, check, report of changed counts; back-test spec copies the guide's
+   spectre; reference cache key.
+3. Tests, README, skill workflow (interview asks the spectre).
+4. Budget back-test on the minion guides (Defiler, SRS, Holy Relic) against phase 11.
+5. Verify and review subagents; plan results.
+
+## Phase 12 results
+
+**Built:** minion counts synced to PoB's limit after every load and change (`syncMinionCounts`, logged as
+`counts` from a load; the report's `minionCounts` and `countsChanged`, the back-test's `countsChanged`, a
+reference's `countsChanged`), the probe correction (`countFix`), the `spectre` apply op, the spec's `spectre`
+(required for Raise Spectre, refused elsewhere), the back-test copying the guide's spectre, and a new reference
+measurement cache key.
+
+**Choices made while building:**
+- Gems sharing a limit split it: the leader (the main skill, else the first) gets what the others leave, at least
+  1; the others keep theirs, cut only where they'd leave the leader nothing. Only gems Full DPS counts take a
+  share. A Vaal gem's two skills: the first seen sets the count, and probes don't correct it.
+- Absolution, Dominating Blow and Holy Strike also hit themselves: with a count above 1 their "count skill damage
+  once" option goes on, so only the minions are multiplied.
+- The probe correction counts what Full DPS multiplies for a minion skill: hits, poison, impale, then culling.
+- Only Raise Spectre's chosen minion is a "spectre" (PoB sets a minion on every minion gem).
+- The Defiler guide keeps 11 spectres: on its own loadout and config PoB's limit is 11 (the 6 seen earlier was
+  the lab's copy of it).
+
+**Budget back-test, 2 seeds, no trade checks** (% of the guide's damage; before = phase 11):
+
+| Guide | Before | After | EHP | Spent / budget |
+|---|---|---|---|---|
+| Wretched Defiler | 0.1% | 6.4% (best seed 1.43M of 16.9M) | 118% | 118 / 344 div |
+| Summon Raging Spirit | 1.4% | 18.9% | 266% | 11.4 / 11.4 div |
+| Holy Relic | 3.5% | 5.7% | not comparable (guide EHP missing) | 11.4 / 11.6 div |
+
+No hard rule broken. Budget minion designs now count their whole army; what's left of the gap is gear, gem
+levels (spectre level) and uniques the budgets don't reach. The Defiler design spends a third of its budget:
+the optimizers find little more to buy that PoB values for spectres.
 
 ## Phase 9 plan: reference builds
 
