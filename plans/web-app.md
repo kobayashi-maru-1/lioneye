@@ -26,7 +26,11 @@ database (section 12, step 4).
   stay on their last version and keep working as today. Everyone starts fresh: no
   progress or build is carried over.
 - **Deploys:** every change on `main` goes live (section 10 covers how). Exe releases
-  still wait for Andy's OK.
+  still wait for Andy's OK. During step 1 Vercel deploys a throwaway `web-proto` branch
+  instead.
+- **Branches until the cutover:** a `desktop` branch is cut from `main` before step 3;
+  today's exe (fixes and league data releases, `v*` tags) is released from it until the
+  cutover, while `main` becomes the web app.
 - **Who can use it:** approved Google accounts only. Not a public site.
 - **Admin:** Andy is the only admin and the only one who approves members. Admin work
   (removing members, release info) is done by hand in the Supabase dashboard; no admin
@@ -518,8 +522,10 @@ Windows 10 and 11).
 - **No lost lines:** today the exe drops lines nobody is listening for
   (`log-api/src/watcher.rs:198`). The exe numbers every line and keeps them on disk until
   the engine view confirms it handled them; after a reload, crash or slow start it
-  replays from the last confirmed number. If WebView2 reports its process failed, the exe
-  recreates the engine view.
+  replays from the last confirmed number. If a WebView2 process fails, the exe recreates
+  the engine view; wry 0.57 has no process-failed hook, so the exe uses the `webview2-com`
+  crate directly (already a dependency of wry) or a bridge heartbeat watchdog, whichever
+  step 1 proves.
 - **Checkpoints:** the engine view confirms lines and hands over its unsent progress
   operations in one message (the last line handled, the queue, and the current progress
   row), so a crash can't confirm a line without its operations. Each operation has an id,
@@ -614,7 +620,9 @@ online.
   `web/src/state/atlas.ts:6`), and atlas **Export** runs there. Then they retire. The "update strats" routine becomes writing the cheat sheet into
   `league`.
 - **Way back:** until the cutover nothing changes for current exes, so stopping at any
-  point before it leaves everyone on the old exe as today.
+  point before it leaves everyone on the old exe as today. From step 3, today's exe is
+  built and released from the `desktop` branch, so fixes and league data updates can
+  still ship.
 - **Upstream merges:** the web app is the same `web/` code; sign-in, the database and
   live channels sit in new files so upstream files change as little as possible.
 - **The exe shrinks:** its bundled PoB and LuaJIT host are removed; `pob-host.lua` moves
@@ -720,7 +728,9 @@ built into the exe (`log-api/src/server.rs:29`).
 | Keep Supabase awake | No; restore by hand when a league starts |
 | League page and atlas planner | Everything behind sign-in, including cheat sheets; the **Old** atlas tab retired; the GitHub Pages versions frozen for one league after the cutover, then retired |
 | Address | quadtens.com |
-| Deploys | Every change on `main` goes live; previews off |
+| Deploys | Every change on `main` goes live; previews off; during step 1, the throwaway `web-proto` branch instead |
+| Today's exe until the cutover | Released from a `desktop` branch cut before step 3 |
+| Step 1 parity mismatches | Triaged: ordering and rounding inside text accepted; any unexplained numeric difference stops |
 | PoB package | Built by CI when the package changes and attached to a release tagged by package revision, marked not latest; Vercel's build downloads it (checksum checked) and serves it from quadtens.com |
 | Outside data | Vercel functions for build links, poe.ninja characters and art; RePoE from the browser; GGG's lists from the exe |
 
@@ -730,40 +740,88 @@ built into the exe (`log-api/src/server.rs:29`).
    what's on QuadTens (Vercel and Supabase) with the tests; there's no free slot for a
    separate project.
 
-   **Before starting:**
-   - the QuadTens Vercel project pointed at the lioneye repo, with a build command that
-     runs both seed steps the exe's workflow runs today
-     (`.github/workflows/desktop.yml:40-48`)
-   - pinned commits for PoB Community and `atty303/lua`, and Emscripten in CI
-   - today's exe built on that same PoB pin, plus a script that dumps its `host_stats` and
-     `host_compare` output for 20+ named build codes
-   - a recorded Client.txt session (Act 2-3 with a bandit choice, a boss kill and a party
-     member's level-up), replayed through `--log-path`, so the long and resilience tests
-     can be repeated
-   - two extra Google accounts: one approved, one not
+   **Branches:** step 1's code lives on a throwaway `web-proto` branch, which is the
+   Vercel project's production branch for now, so prototype code never reaches `main` or
+   today's exe builds.
 
-   **The engine view prototype** (thrown away in step 2): today's guide deployed to
-   quadtens.com, run hidden in WebView2 by a test build of the exe with a small bridge
-   (log lines in with numbers and replay, tooltips out); progress kept in browser
-   storage; sign-in only to prove token renewal in a hidden page.
+   **Before starting:**
+   - **Vercel:** the QuadTens project pointed at the lioneye repo's `web-proto` branch,
+     with a build command that runs both seed steps the exe's workflow runs today
+     (`.github/workflows/desktop.yml:40-48`), and the Supabase keys added
+   - **Supabase** (QuadTens project): restored if paused; Google sign-in turned on;
+     `127.0.0.1` and `localhost` return addresses (with the wildcard) allowed, including
+     the test exe's port; 10-minute tokens; the sign-up hook and a `members` table;
+     Realtime public access off
+   - **Google:** the OAuth client's sign-in screen published, and two extra Google
+     accounts: one approved, one not
+   - **Pins:** commits for PoB Community and `atty303/lua`, and Emscripten in CI
+   - **Today's exe on the same PoB version:** `log-api/build.rs:32` runs `fetch-pob.ps1`
+     with no version, so every build takes the latest PoB release, and the script takes a
+     release tag, not a commit. Let the build read a pinned tag from an environment
+     variable, and pin the worker to that same tag's commit
+   - **A stats dump:** today's `dump_stats` (`log-api/src/pob.rs:497-522`) takes one
+     loadout and a skill id. Extend it to walk every loadout and full skill pick of 20+
+     named build codes, write `host_stats` for each, and run `host_compare` on a named
+     list of build pairs
+   - **A recorded session and a replay tool:** a Client.txt recording (Act 2-3 with a
+     bandit choice and a boss kill; Andy's own level-up first, then a party member's). The
+     log reader starts at the end of the file (`log-api/src/log_reader.rs:74-86`), so
+     `--log-path` on a recording replays nothing; a small tool appends the recording's
+     lines to a scratch log at their original pace
+   - **A scratch GitHub repo** for the release tests, so no test release ever becomes the
+     real repo's latest release
+   - **Port:** the test exe runs on its own port (`--address`), or Andy's normal exe is
+     quit during tests
+
+   **The engine view prototype** (thrown away in step 2):
+   - today's guide, deployed from `web-proto` to quadtens.com, with the headless PoB
+     worker wired in, replacing the exe's `/api` endpoints it uses today for stats, gear
+     data and character info (`web/src/components/PobStats/index.tsx:41`,
+     `components/Gear/data.ts:13`, `state/character.ts:40`), so Health, Gear and Loadout
+     tooltips have data
+   - run hidden in WebView2 by a test build of the exe, with a small bridge: numbered log
+     lines in with replay, tooltips out, and one test message that loads a build code
+   - checks its deployed version and reloads itself (as **New version** will)
+   - progress kept in browser storage
+   - signed in, to prove token renewal and a private live channel with presence in a
+     hidden page
+   - recovery from a crashed WebView2 process: wry 0.57 has no process-failed hook, so
+     the test exe adds the `webview2-com` crate directly (it's already a dependency of
+     wry) or uses a bridge heartbeat watchdog
+
+   **How targets are measured:**
+   - **Cold:** a fresh browser profile, nothing cached; warm runs reported separately
+   - **Memory:** the private working set summed over every process in the engine view's
+     WebView2 tree (not the bar's), peak over the run
+   - **Tooltip delay:** the exe timestamps each log line as it reads it and each tooltip
+     as it arrives; the exe reads the log once a second (`--heart-beat`), so delay is
+     measured from the read
+   - **Missed events:** a script lists every level-up and boss kill in Client.txt and
+     compares them with what the engine view confirmed
+   - **Speed baseline:** today's exe logs its time per stats request ("PoB stats for … in
+     0.8s"); the browser's times are reported next to those
+   - **Parity triage:** numbers inside text (PoB's breakdown lines) use the same
+     tolerance as other numbers. Ordering differences and rounding inside text are noted
+     and accepted; any unexplained numeric difference stops the project
 
    Each test has a target:
 
    | Test | Passes when |
    |---|---|
-   | Browser PoB matches today's exe | On the same PoB version on both sides, the headless worker and today's exe produce the same full `host_stats` and `host_compare` output for 20+ builds: every numeric value within 0.01% (or 1 for whole numbers), every other value identical. Builds cover every timeless jewel type (including Glorious Vanity and an Abyss jewel, with peak memory noted), minions, triggers, cluster jewels, an older passive tree, and several loadouts each |
+   | Browser PoB matches today's exe | On the same PoB version on both sides, the headless worker and today's exe produce the same full `host_stats` and `host_compare` output for 20+ builds: every numeric value (including numbers inside text) within 0.01% (or 1 for whole numbers), everything else identical or triaged as above. Builds cover every timeless jewel type (including Glorious Vanity and an Abyss jewel, with peak worker memory under about 1 GB), minions, triggers, cluster jewels, an older passive tree, and several loadouts each |
    | Browser timings | With the game running, in Edge, Chrome and the engine view: first result under about 5 seconds cold, each further calculation under about 300 ms, a large build fully calculated (every loadout, skill pick) under about 2 minutes and 2 MB stored. Firefox only has to work |
    | Timeless jewel data | The worker fetches a jewel's file on first use and caches it; a forced download failure stores nothing and retries |
-   | PoB package build and deploy | CI builds the package and attaches it to a release marked not latest; today's exe still finds its own latest release; Vercel's build downloads the package, checks the checksum and serves it; a second package release leaves the first unchanged |
-   | The engine view | The prototype runs hidden for a 3-hour session (the recorded session, then live play) with 10-minute sign-in tokens: no missed level-up or boss kill, the party member's level-up ignored, bar tooltips updated within 2 seconds of each zone change with no tab open, the sign-in keeps renewing; memory under about 1 GB with the PoB worker loaded and about 300 MB with it unloaded |
-   | Engine view resilience | A deploy mid-session, a killed WebView2 process and a start with quadtens.com unreachable each lose no log line once it's back |
+   | PoB package build and deploy | On the scratch repo: CI builds the package and attaches it to a release marked not latest; today's exe still finds its own latest release; Vercel's build downloads the package, checks the checksum and serves it; a second package release leaves the first unchanged |
+   | The engine view | The prototype runs hidden for a 3-hour session (the recorded session, then live play) with 10-minute sign-in tokens: no missed level-up or boss kill, the party member's level-up ignored, every bar tooltip (Campaign, Gems, Tree, Gear, Loadout, Health, Notes) updated within 2 seconds of each zone change or level-up with no tab open, the sign-in keeps renewing; memory under about 1 GB with the PoB worker loaded and about 300 MB with it unloaded |
+   | Live channel in the hidden engine view | Through the same 3 hours, a private channel with presence stays joined across every token renewal; a message sent from another session every few minutes arrives within about 5 seconds, none missed |
+   | Engine view resilience | A deploy mid-session, a killed WebView2 renderer process, a killed WebView2 browser process and a start with quadtens.com unreachable each lose no log line once it's back. If the hidden view fails, a visible-but-unshown WebView2 window is tried before calling the engine view unreliable |
    | Sign-in handoff | The system-browser PKCE sign-in (`127.0.0.1` or `localhost` return, wrong return value refused, path answers once) hands a session to the engine view |
    | Members' browsers | The web app and the PoB worker work in every browser the group uses (at least Edge, Chrome and Firefox) |
    | Sign-up hook, account-id binding | An unapproved Google account can't sign in; a member who changes their email gains nothing |
    | Private channels | With public access off, the public key alone can't join or read |
    | `lioneye://` registration | `--link` reaches the running exe over the pipe; a crafted link with quotes is dropped; Edge's and Chrome's prompt behavior noted |
    | Vercel functions | Every allowed site (pobb.in, pastebin, poe.ninja builds and characters, maxroll, poedb, rentry) answers from Vercel's servers with no bot block; the poe.ninja character list and change check work |
-   | A current exe and a release without `lioneye.zip` | It offers no update and shows no error |
+   | A current exe and a release without `lioneye.zip` | On the scratch repo (and a fixture for the updater's release parsing): it offers no update and shows no error |
    | Google's sign-in screen | Published, not in Testing mode |
 
    **Go or stop:** Andy reviews the results and decides whether to build the web app. If
@@ -771,7 +829,8 @@ built into the exe (`log-api/src/server.rs:29`).
    reliable, the project stops and everyone stays on the current exe.
 2. **Empty QuadTens again:** clear the Vercel project, and in Supabase delete the tables,
    access rules, functions and every account left from step 1. Turn off Vercel preview
-   deployments. Map the saved settings (section 9).
+   deployments. Map the saved settings (section 9). Delete the `web-proto` branch, cut
+   the `desktop` branch from `main`, and point Vercel's production branch at `main`.
 3. **Web app, no exe:** deploy `web/` to quadtens.com, Google sign-in, the members check,
    tables and row rules, the storage fixes, the Vercel functions, **New version**, the
    PoB worker with stored results. Builds and trade searches shared and calculated in
@@ -797,7 +856,7 @@ built into the exe (`log-api/src/server.rs:29`).
    - the UI copy check
    - step 3's and step 5's gates again, on the finished app
    - a test evening with the approved second account playing alongside Andy
-8. **Cutover:** publish the new exe as a separate download (`lioneye-web.zip`), update
-   the README, freeze the GitHub Pages League page and atlas planner, and send friends
-   the link.
+8. **Cutover:** publish the new exe from `main` as a separate download
+   (`lioneye-web.zip`), update the README, freeze the GitHub Pages League page and atlas
+   planner, stop releasing from the `desktop` branch, and send friends the link.
 9. **One league later:** retire the GitHub Pages League page and atlas planner.
