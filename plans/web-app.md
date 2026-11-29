@@ -134,7 +134,8 @@ revoked from `anon` and `public` unless it's meant for them.
 | `devices` | Each signed-in exe: name, last seen, Lioneye version. Display only; the exe never reads it back | The person | The person's engine view |
 | `gamedata` | GGG's trade data lists, newest copy | Members | Members' engine views, through a function that checks the shape and size |
 | `releases` | The minimum exe version | Members | Andy, by hand in the dashboard (section 10) |
-| `league` | The League page: cheat sheets, builds, trade searches, atlas trees (section 12, step 4) | Members | Members; the cheat sheets by Andy |
+| `league` | League page entries (section 13): type, league, owner, the type's fields, timestamps | Members | Members add, through `add_league_entry()` (checks each type's fields); the owner and admins edit and delete; the cheat sheets by Andy |
+| `votes` | One upvote per member per League page entry | Members | The person (their own vote) |
 | `atlas` | Saved atlas plans per person, and shared ones | Members (shared), the person (own) | The person |
 
 **Per-PC settings** (game log, browser) stay in the exe's own `settings.json`
@@ -740,6 +741,7 @@ built into the exe (`log-api/src/server.rs:29`).
 | Database changes | Live only, by hand, after an export |
 | Keep Supabase awake | No; restore by hand when a league starts |
 | League page and atlas planner | Everything behind sign-in, including cheat sheets; the **Old** atlas tab retired; the GitHub Pages versions frozen for one league after the cutover, then retired |
+| League page contributions | Every member adds atlas trees, trade searches, PoB builds, regex strings, and videos and links (section 13); a type picker and a form per type; live at once; the owner and admins edit and delete; upvotes; new types added in code |
 | Address | quadtens.com |
 | Deploys | Every change on `main` goes live; previews off; during step 1, the throwaway `web-proto` branch instead |
 | Today's exe until the cutover | Released from a `desktop` branch cut before step 3 |
@@ -889,7 +891,12 @@ built into the exe (`log-api/src/server.rs:29`).
 4. **League page and atlas planner:** move the League page (cheat sheets, builds, trade
    searches, atlas trees) and our atlas planner into the web app behind sign-in, all
    from the database. The **Old** tab (an embedded third-party planner) is retired, not
-   moved. **Export** on the GitHub Pages planner, **Import** in the web app.
+   moved. **Export** on the GitHub Pages planner, **Import** in the web app. Then the
+   contributions (section 13): the type registry, **Add** with the type picker, forms
+   with checks and preview, the five launch types, upvotes, and today's cards imported
+   as entries. **Gate:** each type's checks refuse a bad entry (a code that doesn't
+   decode, a non-trade link, a non-https link, an over-long regex), and text with HTML
+   in it shows as plain text.
 5. **The new exe:** first rename the release file on `main` to `lioneye-web.zip`, so a
    stray `v*` tag on `main` can't publish a web-era exe under the old name. It's named
    in `desktop.yml`, `tools/sign-release/sign-draft.ps1`, the signing tool
@@ -916,3 +923,49 @@ built into the exe (`log-api/src/server.rs:29`).
    (`lioneye-web.zip`), update the README, freeze the GitHub Pages League page and atlas
    planner, stop releasing from the `desktop` branch, and send friends the link.
 9. **One league later:** retire the GitHub Pages League page and atlas planner.
+
+## 13. League page contributions
+
+Every member can add to the League page. An entry is live at once; its owner and admins
+can edit or delete it. The cheat sheets stay Andy's.
+
+**How a friend adds something:**
+
+1. **Add** on the League page opens a type picker (or **Add** in a section, already set
+   to that section's type).
+2. The type's form opens. It checks each field as they type and shows a preview of the
+   card.
+3. **Save**. The card appears for everyone at once.
+
+**A type registry:** each type is one definition in code: its fields, the checks and
+tidying it needs, and how its card looks. The picker, the form, the preview, the
+database check (`add_league_entry()`) and the page all read the registry, so a new type
+is a new definition plus its card, not a rebuild. New types are added by Andy, in code.
+
+**Types at launch:**
+
+| Type | Fields | Checks and tidying | Card |
+|---|---|---|---|
+| Atlas tree | Title, notes, link (our planner, poeatlasplanner.com or GGG's), or a plan saved in our planner | The link opens in our planner; point count read from it | Title, points, **Open** |
+| Trade search | Title, notes, build it's for (optional), trade link | Must be a `pathofexile.com/trade/search/...` link; unpacked into its query, so the page applies the current league and search type (as the Trade List does) | Title, build, **Search** (opens in the friend's browser) |
+| PoB build | Title, notes, a PoB code or a build link (pobb.in, pastebin, poe.ninja, maxroll, poedb, rentry, through the Vercel function) | The code must decode; account, character and realm names and item unique ids removed; size-capped. It's also saved as a shared build (section 3), so it's calculated and opens in the guide | Title, class and ascendancy, main skill, key stats from stored results, **Open**, **Copy code** |
+| Regex string | Title, the string, where it's used (vendor, map device, stash, other), what it matches | Within the game's search box length limit | Title, where, the string, **Copy** |
+| Video or link | Title, link, what it covers, optional start time | `https` only; a YouTube start time is added to the link | Title, site, what it covers, **Open** (new tab) |
+
+**Upvotes:** one per member per entry, toggled by tapping it. Each section sorts by votes,
+then newest. Members see the count, not who voted.
+
+**Safety:**
+
+- All text shows as plain text, never as HTML; links open in a new tab with no access
+  back to the page.
+- `add_league_entry()` checks every field against its type again on the server, caps
+  sizes, and limits how many entries a member can add a minute.
+- Trade, build and video links are checked by type; nothing is embedded or fetched by
+  the page except build links (through the Vercel function's allowlist).
+
+**Leagues:** each entry belongs to a league. The page shows the current league; older
+leagues stay readable under their league name.
+
+**Moving today's page:** the current League page's builds, trade searches and atlas trees
+(in `strats/`) are imported once as entries owned by Andy (step 4).
