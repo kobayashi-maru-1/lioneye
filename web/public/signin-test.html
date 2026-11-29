@@ -36,6 +36,7 @@
     <dt>Token lifetime</dt><dd id="lifetime"></dd>
     <dt>Expires</dt><dd id="expires"></dd>
     <dt>Flow</dt><dd id="flow"></dd>
+    <dt>Member</dt><dd id="member"></dd>
   </dl>
   <p id="error"></p>
 </main>
@@ -64,6 +65,10 @@
     $("lifetime").textContent = `${session.expires_in} seconds`;
     $("expires").textContent = new Date(session.expires_at * 1000).toLocaleString();
     $("flow").textContent = new URL(location.href).searchParams.has("code") ? "PKCE code (just returned)" : "PKCE";
+    $("member").textContent = "Checking";
+    supabase.rpc("is_member").then(({ data, error }) => {
+      $("member").textContent = error ? `Check failed: ${error.message}` : data ? "Yes" : "No";
+    });
   }
 
   $("in").addEventListener("click", async () => {
