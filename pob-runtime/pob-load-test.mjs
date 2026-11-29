@@ -69,6 +69,7 @@ if (init(POB, `${POB}/boot.lua`) !== 0) {
 	fail(`init: ${result()}`);
 	process.exit(1);
 }
+const absentNames = new Set();
 
 // Compile every PoB Lua file first (as the exe's bundled_lua_compiles test does), so any
 // syntax Lua 5.2 can't read shows up with its file and line instead of as one load error.
@@ -93,12 +94,25 @@ if (dofile(`${POB}/pob-host.lua`) !== 0) {
 }
 console.log(`PoB and the bridge started in ${seconds(now() - t)}; Lua memory ${mb(memory())}`);
 
+// A calculation that stopped part-way leaves PoB half-way through loading a build (the
+// tree's active spec missing, Modules/Build.lua:792), so PoB restarts before the retry.
+// The Lua state is new; the in-memory files, including fetched jewel files, stay.
+let restarts = 0;
+function restart() {
+	const started = now();
+	if (init(POB, `${POB}/boot.lua`) !== 0) throw new Error(`restart init: ${result()}`);
+	for (const name of absentNames) dostring(`host_absent[${JSON.stringify(name)}] = true`);
+	if (dofile(`${POB}/pob-host.lua`) !== 0) throw new Error(`restart PoB: ${result()}`);
+	restarts++;
+	console.log(`  PoB restarted in ${seconds(now() - started)}`);
+}
+
 // A jewel file PoB stopped for: fetch it and write it in, or mark it absent on a 404.
 async function supply(name) {
 	const url = JEWEL_BASE + name;
 	const response = await fetch(url);
 	if (response.status === 404) {
-		dostring(`host_absent[${JSON.stringify(name)}] = true`);
+		absentNames.add(name);
 		console.log(`  jewel file ${name}: doesn't exist (normal end of parts)`);
 		return true;
 	}
@@ -122,6 +136,7 @@ async function stats(xml) {
 		const need = missing();
 		if (need) {
 			if (!(await supply(need))) return { error: `couldn't get ${need}` };
+			restart();
 			continue;
 		}
 		return status === 0 ? { json: result() } : { error: result() };
@@ -132,22 +147,6 @@ async function stats(xml) {
 function decode(code) {
 	const b64 = code.trim().replace(/-/g, "+").replace(/_/g, "/");
 	return inflateSync(Buffer.from(b64, "base64")).toString("utf8");
-}
-
-function headline(json) {
-	const data = JSON.parse(json);
-	const keys = Object.keys(data);
-	const found = {};
-	const want = ["CombinedDPS", "TotalDPS", "FullDPS", "Life", "EnergyShield", "TotalEHP", "FireResist", "ColdResist", "LightningResist"];
-	const visit = (value, depth) => {
-		if (depth > 4 || value == null || typeof value !== "object") return;
-		for (const [key, child] of Object.entries(value)) {
-			if (want.includes(key) && typeof child === "number" && !(key in found)) found[key] = Math.round(child);
-			else visit(child, depth + 1);
-		}
-	};
-	visit(data, 0);
-	return { keys, found };
 }
 
 for (const file of buildFiles) {
@@ -169,14 +168,16 @@ for (const file of buildFiles) {
 	t = now();
 	const second = await stats(xml);
 	const secondTime = now() - t;
-	const { keys, found } = headline(first.json);
+	const data = JSON.parse(first.json);
 	console.log(`PASS ${name}: first ${seconds(firstTime)}, again ${seconds(secondTime)}, ${first.json.length} bytes of JSON`);
-	console.log(`  top-level keys: ${keys.join(", ")}`);
-	console.log(`  headline: ${JSON.stringify(found)}`);
+	console.log(`  loadout: ${JSON.stringify(data.loadout)}; ${Array.isArray(data.loadouts) ? data.loadouts.length : "?"} loadouts`);
+	console.log(`  headline: ${JSON.stringify(data.headline).slice(0, 400)}`);
+	if (Array.isArray(data.warnings) && data.warnings.length) console.log(`  warnings: ${JSON.stringify(data.warnings).slice(0, 300)}`);
 	if (second.error) fail(`${name} (again): ${second.error}`);
 }
 
 const heap = process.memoryUsage();
+console.log(`Restarts for jewel files: ${restarts}`);
 console.log(`Lua memory ${mb(memory())}; WebAssembly memory ${mb(M.HEAPU8 ? M.HEAPU8.length : 0)}; Node RSS ${mb(heap.rss)}`);
 console.log(failed === 0 ? "All builds calculated" : `${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);
