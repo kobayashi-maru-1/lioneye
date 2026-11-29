@@ -38,13 +38,17 @@ database (section 12, step 4).
   done by hand in the Supabase dashboard; no admin key is stored anywhere. Removing a
   member is one step: deleting their account deletes everything they own.
 - **What friends share:**
-  - **Characters:** a list of each active player's current character, from poe.ninja.
-    Friends can view it read-only (stats, gear, skills, tree), copy its PoB code,
-    compare it with their own build, and see its trade searches. Only that player
-    updates it (their engine view, or a tab of theirs), so with neither running it stays
-    as last fetched and shows when it was **Updated**. A player with campaign progress
-    but no poe.ninja character is still listed, with their progress and "No poe.ninja
-    character".
+  - **Characters:** a section of the League page, separate from its reference builds,
+    listing every member with every character they've played: each one's campaign
+    progress and its build from poe.ninja (the poe.ninja character with the same name on
+    their account). The character their Lioneye is following now is marked current and
+    listed first, with when they last played. Friends can view a build read-only (stats,
+    gear, skills, tree), copy its PoB code, compare it with their own build, and see its
+    trade searches. A character's owner can **Remove** it from the list; playing it again
+    puts it back. Only that player updates their characters (their engine view, or a tab
+    of theirs), so with neither running they stay as last fetched and show when they were
+    **Updated**. A character with no matching poe.ninja character shows its progress and
+    "No poe.ninja character".
   - **Campaign progress:** each player's character name, act, zone and level. Log lines
     never leave the PC.
   - **The League page** (section 13): atlas trees, trade searches, reference PoB builds,
@@ -74,12 +78,14 @@ database (section 12, step 4).
 - **Progress per character:** one progress row per character. A new character starts at
   an "is now level 2" line shortly after entering The Twilight Strand; the person can
   also pick the character by hand in settings. Other names in the log (party members)
-  are ignored. The person's settings remember the current character. The bar's set picks
+  are ignored. Which character is current is stored with the person's characters, where
+  friends can read it. The bar's set picks
   (the ‹ › arrows on Tree, Gems and Gear) are stored with progress, so the bar and the
   guide show the same set.
 - **poe.ninja characters** work in any browser, through the Vercel function. The
-  player's engine view checks for changes every 3 minutes; with no engine view, one open
-  tab of theirs does (the others stand by). Vercel's free plan can only schedule a job
+  player's engine view checks their current character for changes every 3 minutes, and
+  their other characters when Lioneye starts; with no engine view, one open tab of
+  theirs does (the others stand by). Vercel's free plan can only schedule a job
   once a day (<https://vercel.com/docs/cron-jobs/usage-and-pricing>), so nothing polls
   when neither is running. The exe only adds the signed-in re-read on level-up.
 - **PC to web app:** the exe signs in as the person with Google through the system
@@ -126,9 +132,14 @@ issues page) to that User-Agent, which has none today (`web_data.rs:18`).
 Tables, all with row-level security. Membership is checked with an `is_member()` function
 (security definer) so the rules on `members` don't check `members` in a loop.
 
-**Membership is tied to the account id, not the email.** The sign-up hook matches the
-Google email to an approved row and stores the new account's id on it; from then on
-`is_member()` and the admin check compare `auth.uid()` with that id. Nothing reads
+**Membership is tied to the account id, not the email.** The sign-up hook only rejects
+emails that aren't approved. Once the account exists, a trigger on Supabase's accounts
+table (`auth.users`, after insert) finds the `members` row by its email, lowercased, and
+binds the new account's id to it, only where no id is bound yet. The trigger function is
+`security definer` with an empty `search_path` and fully named tables, because a failing
+trigger there blocks every sign-up
+(<https://supabase.com/docs/guides/auth/managing-user-data>). From then on `is_member()`
+and the admin check compare `auth.uid()` with that id. Nothing reads
 `user_metadata`, so changing an email can't grant access. Every function's EXECUTE is
 revoked from `anon` and `public` unless it's meant for them.
 
@@ -139,29 +150,35 @@ so deleting the account removes them completely in one step (section 4).
 |---|---|---|---|
 | `members` | Approved Google email, account id, admin flag | Admins only | Admins only (by hand in the dashboard) |
 | `profiles` | Display name | Members | The person |
-| `settings` | Private per-person settings (PoE account name, poe.ninja character, current character, layout, trade options) | The person | The person |
+| `settings` | Private per-person settings (PoE account name, poe.ninja character, layout, trade options) | The person | The person |
 | `plans` | The person's guide builds (what their own guide follows): a PoB code (size-capped) and its fingerprint, a title, and where it came from (a pasted code or link, a PoB file the exe follows, or their poe.ninja character) | The person | The person |
-| `characters` | One row per player: their current poe.ninja character (name, class, level) and its PoB code (size-capped) and fingerprint, and when it was last checked (**Updated**) | Members | The person |
+| `characters` | One row per person and character (matched to its `progress` row by name): class, level, whether it's the person's **current** character (one per person, the one their Lioneye follows), whether its owner removed it from the list, its poe.ninja build (the poe.ninja character with the same name on their account) as a PoB code (size-capped) and fingerprint, and when it was last checked (**Updated**) | Members | The person |
 | `results` | The results cache: PoB results per code fingerprint, engine revision, loadout and skill pick (size-capped, labels included): stats, tree extras, Build health. Numbers only, never the code. The skill pick is everything today's pick holds (`log-api/src/pob.rs:44-56`): skill id, socket group label and position, skill position, part, minion and minion skill. Config changes and Compare are calculated on the spot and never stored | Members | Only through `store_result()` (below); never updated. An owner of any row with that fingerprint, or an admin, can delete its results (**Recalculate**), which only makes them recalculate |
 | `engine` | One row: the current engine revision | Members | Andy, by hand, as part of the database change that ships a new engine revision |
-| `progress` | One row per person and character: ticked steps, position, route options, chosen guide build and loadout, set picks, act, zone, level, a reset counter and a row version | Members | The person, only through `apply_progress()` (below) |
+| `progress` | One row per person and character: ticked steps, position, route options, chosen guide build and loadout, set picks, act, zone, level, a reset counter, a row version and when it last changed | Members | The person, only through `apply_progress()` (below) |
 | `gamedata` | GGG's trade data lists, newest copy | Members | Members' engine views, through a function that checks the shape and size |
 | `league` | League page entries (section 13): type, owner, the type's fields (a PoB entry's code and fingerprint among them), timestamps, an edited flag | Members | Only through `save_league_entry()`, which checks each type; the owner and admins edit and delete; cheat sheets by Andy only |
 | `votes` | One upvote per member per League page entry | Members | The person (their own vote) |
 | `atlas` | Saved atlas plans per person | The person | The person |
 
-**Fingerprints are computed by the database** from the code (a generated column using an
-immutable hash, such as `sha256` of the code's bytes), so a browser can't attach results
-to the wrong code.
+**Fingerprints are computed by the database** from the code (a generated column,
+`sha256(code::bytea)`: codes are base64url text, and `convert_to()` isn't allowed in a
+generated column; step 3 checks it), so a browser can't attach results to the wrong code.
 
 **Storing a result goes through `store_result()`,** which only accepts a result when:
 
 - its fingerprint is in use by a `plans`, `characters` or `league` row
 - its engine revision equals the current one in `engine` (so nobody can plant results
   under a future revision, and a tab running older code can't store at all)
-- the code hasn't reached its cap on result rows
+- the code hasn't reached its cap on result rows at the current revision (older rows
+  don't count)
 - no result exists yet for that fingerprint, revision, loadout and skill pick (the first
   stands)
+
+A refused store is quiet: the result is shown but not saved. Raising the `engine` row and
+deploying the new engine can happen in either order; until both match, nothing is stored
+and views recalculate. The app reads `engine`, and if it doesn't match the deployed
+revision it shows Andy (admins only) **Engine row out of date**.
 
 **Per-PC settings** (game log, browser, PoB editor) stay in the exe's own `settings.json`
 (`log-api/src/app-settings.rs`), not in the database, so a stolen browser session can't
@@ -194,11 +211,13 @@ Today the guide locks onto the first name it sees (`web/src/state/level-lines.ts
 The engine view:
 
 - starts a new character at an "is now level 2" line shortly after entering The
-  Twilight Strand (the start of Act 1), creates its row and sets it as the current
-  character in `settings`
+  Twilight Strand (the start of Act 1), creates its `progress` and `characters` rows and
+  marks it current
 - otherwise follows only the current character's name; every other name is ignored
 - lets the person pick the current character by hand in settings (for an alt, or a
   character started before Lioneye)
+- clears a character's "removed from the list" mark when it becomes current again or its
+  progress changes, so playing it again puts it back on the Characters list
 
 Until a new character's row exists, the engine view keeps its progress in its own
 storage (section 7). Only the engine view following a log writes position and ticks from
@@ -230,7 +249,7 @@ users can sign in. Step 1 checks it.
 
 **Removing a member** is one step in the Supabase dashboard: delete their account under
 Authentication. Everything they own cascades from it (section 3): their `members` row,
-profile, settings, guide builds, character, progress, atlas plans, League page entries
+profile, settings, guide builds, characters, progress, atlas plans, League page entries
 and votes. The clean-up trigger (section 3) removes results their codes alone used. Their
 database access stops at once, because `is_member()` no longer finds them; live channels
 stop within the token lifetime (below), since a deleted account's token stays valid until
@@ -566,12 +585,16 @@ Windows 10 and 11).
   (`log-api/src/log_reader.rs:74-86`) and passes lines without their position
   (`:29-64`). It gains a start at a given position and fingerprint, and passes each
   line's position on. The rules:
-  - **On start-up,** if the fingerprint matches and the gap is reasonable, resume from N;
-    if the fingerprint doesn't match (a different log) or the gap is huge, start from the
-    end, as today.
-  - **Mid-run,** a log that shrinks or starts differently is still read from the
-    beginning, as today (`log_reader.rs:34-39`), so a game restart or the switch to
-    `LatestClient.txt` (`log-api/src/watcher.rs:16`) loses nothing.
+  - **When the exe starts cold,** if the fingerprint matches and the gap is reasonable,
+    resume from N; if the fingerprint doesn't match (a different log) or the gap is
+    huge, start from the end, as today.
+  - **During one exe run,** a log that shrinks or starts differently is read from the
+    beginning, as today (`log_reader.rs:34-39`). A game restart doesn't go through that
+    rule: closing the game ends the watch loop and the next game start builds a new
+    reader (`log-api/src/watcher.rs:164,207-210`). So when the watcher rebuilds the
+    reader within the same exe run and the fingerprint differs (a fresh
+    `LatestClient.txt`, `watcher.rs:16`), it also starts at the beginning. Only a cold
+    exe start with a mismatch starts at the end.
   - The exe only finds the log while the game runs (`watcher.rs:149-153`), so a resume
     waits until it does. If a WebView2 process fails, the
   exe recreates the engine view; wry 0.57 has no process-failed hook, so the exe uses
@@ -702,9 +725,14 @@ built into the exe (`log-api/src/server.rs:29`).
     (`tools/sign-release/sign-draft.ps1:73`). Until the cutover, `web-v*` releases are
     published with `--latest=false`, or today's exes would stop seeing `v*` updates and
     the README's `releases/latest/download/lioneye.zip` link would break.
-  - **The new updater** lists the repo's releases and picks the highest signed `web-v*`
-    one, stripping the prefix: today's version parsing only strips a leading `v`
-    (`update.rs:320-333`), so `web-v1.2.3` would read as 0.0.0.
+  - **The new updater** lists the repo's releases (100 per page, since `v*` releases are
+    mixed in) and picks the highest signed `web-v*` one, stripping the prefix: today's
+    version parsing only strips a leading `v` (`update.rs:320-333`), so `web-v1.2.3`
+    would read wrongly.
+  - **Tags:** tag builds use the workflow file at the tagged commit, so on `web` the
+    release workflow's trigger becomes `web-v*`. The signing script only accepts
+    `v1.2.3`-style tags (`tools/sign-release/sign-draft.ps1:21`); it accepts both
+    patterns until the cutover.
   - On the `web` branch the release file is renamed to `lioneye-web.zip`: it's named in
     `desktop.yml`,
   `tools/sign-release/sign-draft.ps1`, the signing tool
@@ -729,7 +757,11 @@ built into the exe (`log-api/src/server.rs:29`).
     script: `git fetch --depth 1 --filter=blob:none` of the pinned commit, then a sparse
     checkout of the file list (a full tarball would pull the 170 MB of jewel data). The
     file list (`fetch-pob.ps1:71-83`) moves into one shared file both scripts read, so
-    the two selections can't drift. The fetched files are cached between builds
+    the two selections can't drift. The list includes the latest passive tree's folder,
+    which `fetch-pob.ps1` works out at run time (`:62-68,81`), so the shared file holds a
+    placeholder and both scripts use the same lookup. The fetched files are cached
+    between builds under a path Vercel's build cache keeps (such as
+    `node_modules/.cache`)
   - a build whose PoB fetch fails or whose runtime fails its checksum fails, so it never
     goes live; no Vercel token, no release to manage
   - the Content Security Policy allows `'wasm-unsafe-eval'` and lets the worker fetch
@@ -754,8 +786,8 @@ built into the exe (`log-api/src/server.rs:29`).
 | Admin work | By hand in the Supabase dashboard; no stored admin key |
 | Removing a member | Delete their account; everything they own cascades |
 | What friends share | Characters (each player's poe.ninja character), campaign progress, the League page; guide builds are private |
-| Characters list | Each active player's current poe.ninja character; friends view it read-only, copy its code, compare it, and see its trade searches; only that player updates it (engine view, else one tab), every 3 minutes while either runs; otherwise it shows when it was **Updated**; players without a poe.ninja character are listed with their progress |
-| Results cache writes | Only through `store_result()`: fingerprint in use, current engine revision (an `engine` row Andy raises), a row cap per code, first stands |
+| Characters list | A section of the League page, separate from reference builds: every member with every character they've played, the current one marked and first; each with its progress and its poe.ninja build (matched by name); friends view a build read-only, copy its code, compare it, and see its trade searches; the owner can **Remove** a character, and playing it again puts it back; only that player updates them (engine view, else one tab): the current character every 3 minutes, others when Lioneye starts; otherwise they show when they were **Updated**; characters without a poe.ninja match show progress only |
+| Results cache writes | Only through `store_result()`: fingerprint in use, current engine revision (an `engine` row Andy raises; admins see **Engine row out of date** on a mismatch), a row cap per code at the current revision, first stands; a refused store is quiet |
 | Each person's live channel | Only that person can join it |
 | Web releases before the cutover | `web-v*` tags, published as not latest; the new updater finds the highest signed `web-v*` itself |
 | Friends see each other's progress | Yes: character name, act, zone and level; log lines never leave the PC |
@@ -902,7 +934,7 @@ built into the exe (`log-api/src/server.rs:29`).
    | PoB on Vercel | CI builds the runtime and commits it with its checksum; Vercel's build fetches PoB by commit SHA (shallow, sparse, from the shared file list), checks the runtime's checksum and serves both from quadtens.com |
    | The engine view | The prototype runs hidden for a 3-hour session (the recorded session, then live play) with 10-minute sign-in tokens: no missed level-up or boss kill, the party member's level-up ignored, every bar tooltip (Campaign, Gems, Tree, Gear, Loadout, Health, Notes) updated within 2 seconds of each zone change or level-up with no tab open (within the calculation target plus 2 seconds when a level-up or zone change switches loadout), the sign-in keeps renewing; memory under about 1 GB with the PoB worker loaded and about 300 MB with it unloaded |
    | Live channel in the hidden engine view | Through the same 3 hours, a private channel with presence stays joined across every token renewal; a message sent from another session every few minutes arrives within about 5 seconds, none missed |
-   | Engine view resilience | A deploy mid-session, a killed WebView2 renderer process, a killed WebView2 browser process (with progress operations queued) and a start with quadtens.com unreachable each lose no log line or queued operation once it's back: the engine view's stored position survives each, and it resumes from there. A new log file mid-session (a game restart) is read from its start. If the hidden view fails, a visible-but-unshown WebView2 window is tried before calling the engine view unreliable |
+   | Engine view resilience | A game restart while the exe runs (a fresh `LatestClient.txt`, read from its start), a deploy mid-session, a killed WebView2 renderer process, a killed WebView2 browser process (with progress operations queued) and a start with quadtens.com unreachable each lose no log line or queued operation once it's back: the engine view's stored position survives each, and it resumes from there. If the hidden view fails, a visible-but-unshown WebView2 window is tried before calling the engine view unreliable |
    | Sign-in handoff | The system-browser PKCE sign-in (`127.0.0.1` or `localhost` return, wrong return value refused, path answers once) hands a session to the engine view |
    | Members' browsers | The web app and the PoB worker work in every browser the group uses (at least Edge, Chrome and Firefox) |
    | Sign-up hook, account-id binding | An unapproved Google account can't sign in; an approved one gets its account id bound to its `members` row by the after-create trigger, with the cascading link in place; a member who changes their email gains nothing |
@@ -983,6 +1015,10 @@ built into the exe (`log-api/src/server.rs:29`).
 
 Every member can add to the League page. An entry is live at once; its owner and admins
 can edit or delete it. The cheat sheets stay Andy's.
+
+The League page also has a **Characters** section (section 1): every member's characters
+with their progress and poe.ninja builds. It isn't made of entries; it comes from the
+`characters` and `progress` tables, and stays separate from the reference builds below.
 
 **How a friend adds something:**
 
