@@ -76,10 +76,6 @@ jobs:
           -v "$PWD":/src -w /src "$EMSDK_IMAGE"
           bash pob-runtime/build.sh vendor/lua vendor/luautf8 pob-runtime/dist
 
-      # The site serves the runtime committed in web/public/pob/runtime; it must be this build.
-      - name: Committed runtime is this build
-        run: diff pob-runtime/dist/SHA256SUMS web/public/pob/runtime/SHA256SUMS
-
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -118,6 +114,25 @@ jobs:
         with:
           name: pob-browser-results
           path: pob-runtime/out
+
+  # The site serves the runtime committed in web/public/pob/runtime; it must be this build.
+  # Its own job, so a runtime change still runs the other tests: commit the new build from
+  # the pob-runtime artifact, and this passes.
+  runtime-committed:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pob-runtime
+          path: built
+
+      - name: Committed runtime is this build
+        run: diff built/SHA256SUMS web/public/pob/runtime/SHA256SUMS
 
   # The exe's PoB (log-api, LuaJIT through mlua) on the builds the browser runtime just
   # calculated, at the same PoB release, then a field-by-field comparison of the answers.

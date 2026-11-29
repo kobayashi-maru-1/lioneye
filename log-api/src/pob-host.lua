@@ -143,6 +143,51 @@ local ARRAY = { __jsontype = "array" }
 local function byNode(a, b)
 	return a.node < b.node
 end
+
+-- An item as PoB writes it as text. PoB writes an item's base-type lines ("{variant:2}Iron
+-- Staff", one per base it can have) in pairs() order (Classes/Item.lua BuildRaw), so each run
+-- of them is sorted.
+local function itemText(item)
+	local text = item:BuildRaw()
+	local bases = item.baseLines
+	if not bases or next(bases) == nil then
+		return text
+	end
+	local lines = {}
+	for line in (text .. "\n"):gmatch("(.-)\n") do
+		lines[#lines + 1] = line
+	end
+	local function isBase(line)
+		local name = line
+		while name:match("^{[^}]*}") do
+			name = name:gsub("^{[^}]*}", "", 1)
+		end
+		return name ~= line and bases[name] ~= nil
+	end
+	local i = 1
+	while i <= #lines do
+		if isBase(lines[i]) then
+			local j = i
+			while j < #lines and isBase(lines[j + 1]) do
+				j = j + 1
+			end
+			if j > i then
+				local run = {}
+				for k = i, j do
+					run[#run + 1] = lines[k]
+				end
+				table.sort(run)
+				for k = i, j do
+					lines[k] = run[k - i + 1]
+				end
+			end
+			i = j + 1
+		else
+			i = i + 1
+		end
+	end
+	return table.concat(lines, "\n")
+end
 local SKIP = "^%^7%^7" -- PoB's own entries in the loadout list ("Loadouts:", "New Loadout", ...)
 
 -- Only the latest tree ships with the exe; specs on an older tree load on the latest one.
@@ -768,7 +813,7 @@ local function itemData(item)
 			int = (item.requirements.intMod or 0) > 0 and item.requirements.intMod or nil,
 		},
 		-- The item as PoB writes it as text, for the guide's Copy button.
-		raw = item:BuildRaw(),
+		raw = itemText(item),
 		enchant = lines(item.enchantModLines),
 		implicit = lines(item.implicitModLines),
 		explicit = lines(item.explicitModLines),

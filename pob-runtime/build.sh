@@ -10,8 +10,19 @@ utf8="$2"
 out="$3"
 mkdir -p "$out"
 
-# All of the Lua fork's sources except the stand-alone interpreter and compiler.
-mapfile -t lua_sources < <(ls "$lua"/*.c | grep -v -E '/(lua|luac)\.c$')
+# All of the Lua fork's sources except the stand-alone interpreter and compiler, and
+# lstate.c, which is built from a patched copy below.
+mapfile -t lua_sources < <(ls "$lua"/*.c | grep -v -E '/(lua|luac|lstate)\.c$')
+
+# A fixed string-hash seed. Lua 5.2 seeds it from the clock and memory addresses
+# (lstate.c makeseed), so pairs() visits string keys in a different order on every run and
+# after every PoB restart. PoB writes some text in pairs() order (an item's base-type lines,
+# Classes/Item.lua BuildRaw), and the results cache needs one code to give one answer.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+sed 's/g->seed = makeseed(L);/g->seed = 0x2545F491u;/' "$lua/lstate.c" > "$work/lstate.c"
+grep -q 'g->seed = 0x2545F491u;' "$work/lstate.c" || { echo "Couldn't fix the hash seed in lstate.c" >&2; exit 1; }
+lua_sources+=("$work/lstate.c")
 
 emcc -O3 -sUSE_ZLIB=1 \
 	-I"$lua" -I"$utf8" \
