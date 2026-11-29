@@ -35,7 +35,11 @@ database (section 12, step 4).
   atlas planner) carry on from it exactly as now. At the cutover `web` becomes `main`.
   During step 1 Vercel deploys a throwaway `web-proto` branch instead. Exe releases still
   wait for Andy's OK.
-- **Who can use it:** approved Google accounts only. Not a public site.
+- **Who can use it:** approved Google accounts only. Not a public site, except three
+  static pages Google's brand verification requires: the home page (`/`: the app's
+  name, purpose and **Sign in**), the privacy policy (`/privacy`) and the terms
+  (`/terms`). Contact: admin@lioneye.dev. They expose no data. In the step 1 prototype
+  the guide lives at `/guide.html` (it uses hash routing).
 - **Admin:** Andy is the only admin and the only one who approves members. Admin work is
   done by hand in the Supabase dashboard; no admin key is stored anywhere. Removing a
   member is one step: deleting their account deletes everything they own.
