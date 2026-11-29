@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Vercel fetch test</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --fg: #1d1d1f; --muted: #6b6b70; --line: #d8d8dc;
+    --pass: #1a7f37; --fail: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141416; --fg: #ececf0; --muted: #9a9aa2; --line: #34343a; --pass: #4ac26b; --fail: #ff6b6b; }
+  }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+  label { display: block; margin: 8px 0 4px; }
+  input, textarea { width: 100%; max-width: 640px; box-sizing: border-box; font: 13px ui-monospace, monospace; }
+  textarea { height: 6em; }
+  .bar { display: flex; gap: 8px; align-items: center; margin: 12px 0 16px; flex-wrap: wrap; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; }
+  th, td { border-bottom: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+  td.detail { max-width: 420px; overflow-wrap: anywhere; color: var(--muted); }
+  .pass { color: var(--pass); font-weight: 600; }
+  .fail { color: var(--fail); font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Vercel fetch</h1>
+<p id="who">Checking sign-in</p>
+<label for="account">PoE account</label>
+<input id="account" placeholder="Name#1234" autocomplete="off">
+<label for="links">Build links</label>
+<textarea id="links" placeholder="pobb.in, pastebin, poe.ninja, maxroll, poedb or rentry link, one per line"></textarea>
+<div class="bar">
+  <button id="run" disabled>Run</button>
+  <span id="status"></span>
+</div>
+<div class="scroll">
+  <table>
+    <thead><tr><th>Check</th><th>Result</th><th>Status</th><th>Time</th><th>Size</th><th>Detail</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+
+<script type="module">
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/+esm";
+
+  const supabase = createClient(
+    "https://gkiowgmvrwprijoxrurt.supabase.co",
+    "sb_publishable_E7wvG4MGavymu5OOfGhy9w_2ibM8fLp",
+    { auth: { flowType: "pkce" } },
+  );
+  const $ = (id) => document.getElementById(id);
+  const rows = $("rows");
+
+  const { data: { session } } = await supabase.auth.getSession();
+  if (session) {
+    $("who").textContent = `Signed in: ${session.user.email}`;
+    $("run").disabled = false;
+  } else {
+    $("who").innerHTML = 'Not signed in. <a href="/signin-test.html">Sign in</a>';
+  }
+
+  // One call through the function; token false sends none.
+  async function through(url, token = true) {
+    const headers = {};
+    if (token) {
+      const { data } = await supabase.auth.getSession();
+      headers.authorization = `Bearer ${data.session?.access_token}`;
+    }
+    const started = performance.now();
+    const response = await fetch(`/api/fetch?url=${encodeURIComponent(url)}`, { headers });
+    const text = await response.text();
+    return {
+      status: response.status,
+      from: response.headers.get("x-lioneye-from") ?? "?",
+      hops: response.headers.get("x-lioneye-hops"),
+      type: response.headers.get("content-type") ?? "",
+      ms: Math.round(performance.now() - started),
+      siteMs: response.headers.get("x-lioneye-ms"),
+      text,
+    };
+  }
+
+  function show(check, ok, r, detail) {
+    const tr = document.createElement("tr");
+    const cells = [
+      check,
+      ok ? "Pass" : "Fail",
+      r ? `${r.status} ${r.from}${r.hops && r.hops !== "0" ? `, ${r.hops} redirect(s)` : ""}` : "",
+      r ? `${r.ms} ms${r.siteMs ? ` (site ${r.siteMs} ms)` : ""}` : "",
+      r ? `${(r.text.length / 1024).toFixed(1)} KB` : "",
+      detail ?? "",
+    ];
+    cells.forEach((text, i) => {
+      const td = document.createElement("td");
+      td.textContent = text;
+      if (i === 1) td.className = ok ? "pass" : "fail";
+      if (i === 5) td.className = "detail";
+      tr.append(td);
+    });
+    rows.append(tr);
+  }
+
+  // What a site answered instead (a Cloudflare challenge shows up here).
+  const peek = (r) => `${r.type}: ${r.text.replace(/\s+/g, " ").slice(0, 120)}`;
+  const version = (text) => {
+    const line = text.split(/\r?\n/).find((l) => l.startsWith("data:"));
+    try { return JSON.parse(line.slice(5)).version; } catch { return undefined; }
+  };
+
+  async function refused(check, url, token = true, want = 403) {
+    const r = await through(url, token);
+    show(check, r.status === want && r.from === "function", r, r.text.slice(0, 120));
+  }
+
+  // The raw form the guide's importer asks for (web/src/components/BuildImportForm).
+  function raw(link) {
+    const url = new URL(link.trim());
+    const host = url.hostname.replace(/^www\./, "");
+    const path = url.pathname.replace(/\/+$/, "");
+    if (host === "pastebin.com") return `https://pastebin.com/raw/${path.split("/").pop()}`;
+    if (host === "poe.ninja" && path.startsWith("/pob/")) return `https://poe.ninja/pob/raw/${path.split("/").pop()}`;
+    if (host === "pobb.in") return `https://pobb.in/${path.split("/")[1]}/raw`;
+    if (host === "maxroll.gg" && path.startsWith("/poe/pob/")) return `https://maxroll.gg/poe/api/pob/${path.split("/").pop()}`;
+    if (host === "poedb.tw" && path.startsWith("/pob/")) return `https://poedb.tw/pob/${path.split("/")[2]}/raw`;
+    if (host === "rentry.co" || host === "rentry.org") return `https://${host}/${path.split("/")[1]}/raw`;
+    return url.href;
+  }
+
+  async function run() {
+    rows.replaceChildren();
+    $("run").disabled = true;
+    try {
+      $("status").textContent = "Running";
+      await refused("No sign-in", "https://poe.ninja/pob/raw/abc123", false, 401);
+      await refused("Other site", "https://example.com/");
+      await refused("GGG site", "https://www.pathofexile.com/character-window/get-characters");
+      await refused("Other poe.ninja path", "https://poe.ninja/poe1/builds");
+      await refused("Other path on build site", "https://pobb.in/abc123");
+
+      const account = $("account").value.trim().replace("#", "-");
+      if (account) {
+        const base = "https://poe.ninja/poe1/api";
+        let r = await through(`${base}/events/characters/${account}`);
+        const listVersion = r.status === 200 ? version(r.text) : undefined;
+        show("Account version", listVersion !== undefined, r, listVersion !== undefined ? `version ${listVersion}` : peek(r));
+
+        let list;
+        if (listVersion !== undefined) {
+          r = await through(`${base}/profile/characters/${account}/${listVersion}`);
+          try { list = JSON.parse(r.text); } catch { list = undefined; }
+          const current = Array.isArray(list) ? list.find((c) => c.isCurrent) ?? list[0] : undefined;
+          show("Character list", Array.isArray(list), r,
+            Array.isArray(list) ? `${list.length} characters; current ${current?.name ?? "none"} (${current?.league ?? "?"})` : peek(r));
+          list = current;
+        }
+
+        if (list) {
+          r = await through(`${base}/events/character/${account}/${list.leagueUrl}/${list.name}`);
+          const charVersion = r.status === 200 ? version(r.text) : undefined;
+          show("Character version", charVersion !== undefined, r, charVersion !== undefined ? `version ${charVersion}` : peek(r));
+          if (charVersion !== undefined) {
+            r = await through(`${base}/profile/characters/${account}/${list.leagueUrl}/${list.name}/model/${charVersion}`);
+            let model;
+            try { model = JSON.parse(r.text); } catch { model = undefined; }
+            const code = model?.pathOfBuildingExport;
+            show("Character build", typeof code === "string" && code.length > 0, r,
+              code ? `level ${model.level ?? "?"} ${model.class ?? ""}; PoB code ${(code.length / 1024).toFixed(1)} KB` : peek(r));
+          }
+          r = await through(`${base}/economy/stash/current/item/overview?league=${encodeURIComponent(list.league)}&type=UniqueArmour`);
+          let art;
+          try { art = JSON.parse(r.text); } catch { art = undefined; }
+          show("Unique art list", Array.isArray(art?.lines), r,
+            Array.isArray(art?.lines) ? `${art.lines.length} unique armours (${list.league})` : peek(r));
+        }
+      } else {
+        show("poe.ninja characters", false, null, "No account entered");
+      }
+
+      for (const link of $("links").value.split(/\r?\n/).filter((l) => l.trim())) {
+        let url;
+        try { url = raw(link); } catch { show(link, false, null, "Not a link"); continue; }
+        const r = await through(url);
+        const ok = r.status === 200 && r.from === "site" && /^[A-Za-z0-9_\-+/=\s]{100,}$/.test(r.text.trim());
+        show(new URL(url).hostname, ok, r, ok ? `PoB code ${(r.text.length / 1024).toFixed(1)} KB` : peek(r));
+      }
+      $("status").textContent = "Done";
+    } catch (err) {
+      $("status").textContent = `Stopped: ${err.message}`;
+    } finally {
+      $("run").disabled = false;
+    }
+  }
+
+  $("run").addEventListener("click", run);
+</script>
+</body>
+</html>
