@@ -38,6 +38,10 @@ const WRONG_ACCOUNT: &str = "Account not found on pathofexile.com. Check the nam
 const NOT_LISTED: &str = "Character not on that account. Pick again";
 const NOT_REACHED: &str = "pathofexile.com not reached. Retry";
 
+/// Slots a background read (a level-up, a change on poe.ninja) leaves free in the 30-minute
+/// and 2-hour rules, so Refresh still works when the background has been busy.
+const RESERVE: usize = 6;
+
 /// Request times and a 429's wait, shared by every read in this app.
 struct Limiter {
     sent: VecDeque<Instant>,
@@ -46,8 +50,9 @@ struct Limiter {
 
 static LIMITER: Mutex<Limiter> = Mutex::new(Limiter { sent: VecDeque::new(), blocked_until: None });
 
-/// Takes a slot for `count` requests now, or says how long to wait.
-fn take(count: usize) -> Result<(), String> {
+/// Whether `count` more requests fit now with `reserve` slots left over in every rule, or
+/// how long to wait. Takes nothing: each request is counted as it's sent ([`sent`]).
+fn room(count: usize, reserve: usize) -> Result<(), String> {
     let mut limiter = LIMITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let now = Instant::now();
     let longest = RULES.iter().map(|(_, window)| *window).max().unwrap_or_default();
@@ -56,20 +61,26 @@ fn take(count: usize) -> Result<(), String> {
     }
     let mut wait = limiter.blocked_until.map(|until| until.saturating_duration_since(now)).unwrap_or_default();
     for (limit, window) in RULES {
+        // The reserve is for the long rules, the ones a busy background can use up.
+        let need = count + if window > Duration::from_secs(60) { reserve } else { 0 };
         let recent: Vec<&Instant> = limiter.sent.iter().filter(|sent| now.duration_since(**sent) < window).collect();
-        if recent.len() + count > limit {
+        if !recent.is_empty() && recent.len() + need > limit {
             // Room again once enough of the oldest requests leave the window.
-            let freed = recent[recent.len() + count - limit - 1];
+            let freed = recent[(recent.len() + need - limit - 1).min(recent.len() - 1)];
             wait = wait.max(window.saturating_sub(now.duration_since(*freed)));
         }
     }
-    if !wait.is_zero() {
-        return Err(format!("pathofexile.com limit reached. Retry in {}", minutes(wait)));
+    if wait.is_zero() {
+        Ok(())
+    } else {
+        Err(format!("pathofexile.com limit reached. Retry in {}", minutes(wait)))
     }
-    for _ in 0..count {
-        limiter.sent.push_back(now);
-    }
-    Ok(())
+}
+
+/// Counts one request, as it's sent.
+fn sent() {
+    let mut limiter = LIMITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    limiter.sent.push_back(Instant::now());
 }
 
 fn minutes(wait: Duration) -> String {
@@ -106,8 +117,9 @@ fn user_agent() -> String {
     )
 }
 
-/// One page: (HTTP status, Retry-After seconds, body). Blocking.
+/// One page: (HTTP status, Retry-After seconds, body). Counted by the limiter. Blocking.
 fn get(url: &str) -> Result<(u16, Option<u64>, Vec<u8>), String> {
+    sent();
     let mut curl = Command::new("curl.exe");
     curl.args(["--silent", "--show-error", "--compressed", "--max-time", "30"])
         .args(["--user-agent", &user_agent()])
@@ -137,20 +149,25 @@ fn get(url: &str) -> Result<(u16, Option<u64>, Vec<u8>), String> {
     Ok((status, retry, body[..split].to_vec()))
 }
 
-/// A page's JSON, or the guide's message for why there's none.
-fn page(url: &str) -> Result<serde_json::Value, String> {
+/// A page's JSON, or the guide's message for why there's none. `missing`: what a 404 means
+/// for this page (the account for the list, the character for its items and tree).
+fn page(url: &str, missing: &str) -> Result<serde_json::Value, String> {
     let (status, retry, body) = get(url)?;
+    let json = serde_json::from_slice::<serde_json::Value>(&body).ok();
     match status {
-        200 => match serde_json::from_slice::<serde_json::Value>(&body) {
-            // `false` is how these pages say they failed.
-            Ok(serde_json::Value::Bool(false)) | Err(_) => {
+        200 => match json {
+            // `false` is how these pages refuse a character (its tab hidden, or the account
+            // name's capitals not as GGG has them), as PoB reads it.
+            Some(serde_json::Value::Bool(false)) => Err(PRIVATE.into()),
+            Some(value) => Ok(value),
+            None => {
                 warn!("pathofexile.com answered something that isn't character data ({url})");
                 Err(NOT_REACHED.into())
             }
-            Ok(value) => Ok(value),
         },
-        401 | 403 => Err(PRIVATE.into()),
-        404 => Err(WRONG_ACCOUNT.into()),
+        // A challenge or error page (HTML) isn't the account's privacy.
+        401 | 403 if json.is_some() || body.is_empty() => Err(PRIVATE.into()),
+        404 => Err(missing.into()),
         429 => {
             let wait = retry.unwrap_or(120);
             block_for(wait);
@@ -184,22 +201,49 @@ fn find_entry(list: &serde_json::Value, name: &str) -> Option<serde_json::Value>
         .cloned()
 }
 
+/// The account name as GGG spells it, from its profile page's links (as PoB's import does:
+/// get-characters ignores capitals, get-items and get-passive-skills don't). Read once per
+/// account while the app runs; the name as given when the page doesn't say. Blocking.
+fn exact_account(account: &str) -> String {
+    static KNOWN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let lower = account.to_ascii_lowercase();
+    let known = KNOWN.lock().ok().and_then(|known| known.iter().find(|(l, _)| *l == lower).cloned());
+    if let Some((_, exact)) = known {
+        return exact;
+    }
+    let url = format!("https://www.pathofexile.com/account/view-profile/{}", account.replace('#', "%23"));
+    let found = get(&url).ok().filter(|(status, _, _)| *status == 200).and_then(|(_, _, body)| {
+        let page = String::from_utf8_lossy(&body);
+        let start = page.find("/view-profile/")? + "/view-profile/".len();
+        let rest = &page[start..];
+        let link = &rest[..rest.find("/characters")?];
+        account_name(&link.replace("%23", "#"))
+    });
+    let exact = found.filter(|found| found.to_ascii_lowercase() == lower).unwrap_or_else(|| account.to_string());
+    if let Ok(mut known) = KNOWN.lock() {
+        known.push((lower, exact.clone()));
+    }
+    exact
+}
+
 /// Reads `name` on `account` ("Name#1234" or "Name-1234"): its list entry, items and
-/// passive tree. Three requests. Blocking.
-pub fn fetch(account: &str, name: &str) -> Result<Fetched, String> {
+/// passive tree; three requests (four the first time for an account). `background`: a read
+/// nobody asked for (a level-up, a change on poe.ninja) leaves [`RESERVE`] slots for Refresh.
+/// Blocking.
+pub fn fetch(account: &str, name: &str, background: bool) -> Result<Fetched, String> {
     let account = account_name(account).ok_or_else(|| "Account name invalid. Use Name#1234".to_string())?;
     if !character_ok(name) {
         return Err(NOT_LISTED.into());
     }
-    take(3)?;
-    let account = account.replace('#', "%23");
-    let list = page(&format!("{HOST}/get-characters?accountName={account}&realm=pc"))?;
+    room(4, if background { RESERVE } else { 0 })?;
+    let account = exact_account(&account).replace('#', "%23");
+    let list = page(&format!("{HOST}/get-characters?accountName={account}&realm=pc"), WRONG_ACCOUNT)?;
     let entry = find_entry(&list, name).ok_or_else(|| NOT_LISTED.to_string())?;
     // The list's spelling of the name: get-items and get-passive-skills match it exactly.
     let name = entry.get("name").and_then(|n| n.as_str()).unwrap_or(name).to_string();
     let query = format!("accountName={account}&character={name}&realm=pc");
-    let items = page(&format!("{HOST}/get-items?{query}"))?;
-    let passives = page(&format!("{HOST}/get-passive-skills?{query}"))?;
+    let items = page(&format!("{HOST}/get-items?{query}"), NOT_LISTED)?;
+    let passives = page(&format!("{HOST}/get-passive-skills?{query}"), NOT_LISTED)?;
     Ok(Fetched {
         class: entry.get("class").and_then(|c| c.as_str()).unwrap_or_default().to_string(),
         level: entry.get("level").and_then(|l| l.as_u64()).unwrap_or(0) as u32,
@@ -292,8 +336,11 @@ mod tests {
     #[test]
     fn the_limiter_holds_requests_back() {
         // Fill the one-minute rule, then the next read has to wait.
-        assert!(take(RULES[0].0).is_ok());
-        let err = take(1).unwrap_err();
+        assert!(room(4, RESERVE).is_ok());
+        for _ in 0..RULES[0].0 {
+            sent();
+        }
+        let err = room(1, 0).unwrap_err();
         assert!(err.starts_with("pathofexile.com limit reached"), "{err}");
     }
 
@@ -304,7 +351,7 @@ mod tests {
     fn fetches_a_real_character() {
         let account = std::env::var("GGG_ACCOUNT").expect("GGG_ACCOUNT");
         let name = std::env::var("GGG_CHARACTER").expect("GGG_CHARACTER");
-        let fetched = fetch(&account, &name).unwrap();
+        let fetched = fetch(&account, &name, false).unwrap();
         println!(
             "{} level {} {}: items {} bytes, passives {} bytes",
             fetched.name,

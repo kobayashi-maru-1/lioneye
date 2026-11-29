@@ -1566,24 +1566,33 @@ function host_import(entry, items, passives, oldXml)
 		league = tostring(character.league or ""):gsub("Ruthless", ""),
 		level = character.level,
 	}
-	local forItems = copyTable(base)
-	forItems.equipment = itemData.items or {}
-	forItems.guardian = itemData.guardian
-	build.importTab:ImportItemsAndSkills(forItems, true, true, false)
-	-- Account-name answers carry no quest choices: keep the build's (as PoB does).
-	passiveData.bandit_choice = passiveData.bandit_choice or build.configTab.input.bandit
-	passiveData.pantheon_major = passiveData.pantheon_major or build.configTab.input.pantheonMajorGod
-	passiveData.pantheon_minor = passiveData.pantheon_minor or build.configTab.input.pantheonMinorGod
-	local forTree = copyTable(base)
-	forTree.passives = passiveData
-	forTree.jewels = passiveData.items
-	build.importTab:ImportPassiveTreeAndJewels(forTree, true)
-	runCallback("OnFrame")
-	local msg = takePromptError()
+	-- An item or node PoB can't take fails this character only: PoB stays loaded (the next
+	-- stats answer loads its build again).
+	local ok, err = pcall(function()
+		local forItems = copyTable(base)
+		forItems.equipment = itemData.items or {}
+		forItems.guardian = itemData.guardian
+		build.importTab:ImportItemsAndSkills(forItems, true, true, false)
+		-- Account-name answers carry no quest choices: keep the build's (as PoB does).
+		passiveData.bandit_choice = passiveData.bandit_choice or build.configTab.input.bandit
+		passiveData.pantheon_major = passiveData.pantheon_major or build.configTab.input.pantheonMajorGod
+		passiveData.pantheon_minor = passiveData.pantheon_minor or build.configTab.input.pantheonMinorGod
+		local forTree = copyTable(base)
+		forTree.passives = passiveData
+		forTree.jewels = passiveData.items
+		build.importTab:ImportPassiveTreeAndJewels(forTree, true)
+		runCallback("OnFrame")
+	end)
+	local msg = takePromptError() or (not ok and tostring(err)) or nil
 	if msg then
-		error(KEEP .. "Character didn't import: " .. msg, 0)
+		host_log("Character import failed: " .. msg)
+		error(KEEP .. "Character didn't import. Retry, or check it in PoB", 0)
 	end
-	return build:SaveDB("code")
+	local xml = build:SaveDB("code")
+	if type(xml) ~= "string" or xml == "" then
+		error(KEEP .. "Character didn't import. Retry", 0)
+	end
+	return xml
 end
 
 -- Compare ----------------------------------------------------------------------------------

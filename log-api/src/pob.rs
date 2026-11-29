@@ -213,9 +213,12 @@ fn run(jobs: mpsc::Receiver<Job>, keep: impl Fn() -> bool) {
         let result = match answer {
             Ok(json) => {
                 // Logged so a slow loadout switch can be told apart from a slow page.
+                let target = match job.kind {
+                    Kind::Import => "a character".to_string(),
+                    _ => job.loadout.clone().unwrap_or_else(|| "the saved loadout".into()),
+                };
                 info!(
-                    "PoB {what} for {} in {:.1}s{}",
-                    job.loadout.as_deref().unwrap_or("the saved loadout"),
+                    "PoB {what} for {target} in {:.1}s{}",
                     started.elapsed().as_secs_f32(),
                     if cold { " (PoB loaded first)" } else { "" }
                 );
@@ -223,11 +226,11 @@ fn run(jobs: mpsc::Receiver<Job>, keep: impl Fn() -> bool) {
             }
             Err(msg) => match msg.strip_prefix(KEEP) {
                 Some(msg) => {
-                    warn!("PoB stats failed: {msg}");
+                    warn!("PoB {what} failed: {msg}");
                     Err(msg.to_string())
                 }
                 None => {
-                    warn!("PoB stats failed, reloading next time: {msg}");
+                    warn!("PoB {what} failed, reloading next time: {msg}");
                     pob = None;
                     Err(msg)
                 }

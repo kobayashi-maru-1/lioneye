@@ -157,7 +157,7 @@ function LiveRow() {
       : sameCharacter
         ? Math.max(logLevel.level, live.level)
         : live.level;
-  // poe.ninja's copy is from before your latest level-up.
+  // The last read is from before your latest level-up.
   const behind = sameCharacter && logLevel.level > live.level;
   const answer =
     live !== null && liveStats?.code === live.code ? liveStats : null;
@@ -202,7 +202,7 @@ function RefreshButton({
   reading: boolean;
 }) {
   const setRefresh = useSetAtom(liveRefreshAtom);
-  const label = behind !== null ? `Refresh: read at Lvl ${behind}` : "Refresh";
+  const label = behind !== null ? `Refresh (last read Lvl ${behind})` : "Refresh";
   return (
     <button
       className={classNames(styles.tool, styles.refresh, {
