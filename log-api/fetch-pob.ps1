@@ -22,7 +22,7 @@ $zip = Join-Path $out 'pob.zip'
 $versionFile = Join-Path $out 'version.txt'
 # Release plus this number, recorded in bundle.txt. Raise the number when the files picked
 # or how they're rewritten below change, so an existing bundle of the same release is rebuilt.
-$format = 3
+$format = 4
 $bundleFile = Join-Path $out 'bundle.txt'
 
 function Invoke-Git {
@@ -113,6 +113,19 @@ try {
       if ($bom) { $fileBytes = [byte[]](@(0xEF, 0xBB, 0xBF) + $fileBytes) }
       [IO.File]::WriteAllBytes($file.FullName, $fileBytes)
       Write-Host "Rewrote $count compound assignment(s) in $($file.FullName.Substring($stage.Length + 1))"
+    }
+  }
+
+  # PoB's LuaJIT also takes a safe-navigation call, "(x)?.:lower()" (PoB 2.69.0,
+  # Classes/CompareBuySimilar.lua); the exe's LuaJIT doesn't. The value is always a string
+  # there, so a plain call is the same (pob.codes makes the same fix).
+  $buySimilar = Join-Path $stage 'Classes\CompareBuySimilar.lua'
+  if (Test-Path $buySimilar) {
+    $text = [IO.File]::ReadAllText($buySimilar)
+    $fixed = $text.Replace('or tradeName)?.:lower()', 'or tradeName):lower()')
+    if ($fixed -ne $text) {
+      [IO.File]::WriteAllText($buySimilar, $fixed, $utf8)
+      Write-Host 'Patched the safe-navigation call in Classes\CompareBuySimilar.lua'
     }
   }
 
