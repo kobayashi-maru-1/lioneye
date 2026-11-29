@@ -917,9 +917,10 @@ built into the exe (`log-api/src/server.rs:29`).
 
    **Branches:** step 1's code lives on a throwaway `web-proto` branch (created from
    GitHub's `main` on 2026-11-29), so prototype code never reaches `main` or today's exe
-   builds. `lioneye.dev` is assigned to the `web-proto` branch, and Vercel's "ignored
-   build step" skips every other branch, so pushes to `main` (League page updates) never
-   build.
+   builds. `web-proto` is the Vercel project's production branch, serving `lioneye.dev`,
+   and Vercel's "ignored build step" skips every other branch, so pushes to `main`
+   (League page updates) never build. (A domain tied to a branch only covers preview
+   deployments, which is why production branch tracking is used instead.)
 
    **Before starting:**
    - **GitHub:** the Vercel GitHub app given access to the `kobayashi-maru-1/lioneye`
@@ -928,9 +929,10 @@ built into the exe (`log-api/src/server.rs:29`).
      install `npm ci` at the repo root, a build command that runs both seed steps the exe's
      workflow runs today (`.github/workflows/desktop.yml:40-48`), fetches PoB at the pin
      and builds the web app, output `web/dist`, Node 22 (as `desktop.yml`), the ignored
-     build step above, and the Supabase keys added. `lioneye.dev` on the `web-proto`
-     branch, with `www.lioneye.dev` redirecting to it, since the bridge's address check
-     and Supabase's site address both expect `https://lioneye.dev`
+     build step above, and the Supabase keys added. Production branch tracking on
+     `web-proto`, `lioneye.dev` as the production domain, with `www.lioneye.dev`
+     redirecting to it, since the bridge's address check and Supabase's site address
+     both expect `https://lioneye.dev`. Done 2026-11-29
    - **Cloudflare DNS** for `lioneye.dev`: the records Vercel shows, set to "DNS only"
      (not proxied), so Vercel can issue the certificate
    - **Supabase** (new `lioneye` project, after deleting QuadTens'): Google sign-in turned on;
