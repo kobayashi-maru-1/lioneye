@@ -137,6 +137,12 @@ local KEEP = "[keep] "
 
 local json = require("dkjson")
 local ARRAY = { __jsontype = "array" }
+
+-- Lists built from pairs() are sorted, so every Lua (the exe's LuaJIT, the browser's Lua 5.2)
+-- gives the same answer in the same order.
+local function byNode(a, b)
+	return a.node < b.node
+end
 local SKIP = "^%^7%^7" -- PoB's own entries in the loadout list ("Loadouts:", "New Loadout", ...)
 
 -- Only the latest tree ships with the exe; specs on an older tree load on the latest one.
@@ -811,6 +817,7 @@ local function gear()
 				jewels[#jewels + 1] = { node = nodeId, item = itemId }
 			end
 		end
+		table.sort(jewels, byNode)
 		treeJewels[index] = jewels
 	end
 	gearCache = { sets = sets, items = items, treeJewels = treeJewels }
@@ -879,7 +886,12 @@ local function treeExtras()
 					local escape = item.jewelData and item.jewelData.impossibleEscapeKeystones
 					if escape and next(escape) then
 						-- Impossible Escape: the radius is around the keystone it names.
+						local keyNames = {}
 						for keyName in pairs(escape) do
+							keyNames[#keyNames + 1] = keyName
+						end
+						table.sort(keyNames)
+						for _, keyName in ipairs(keyNames) do
 							local key = spec.tree.keystoneMap[keyName]
 							if key and key.x then
 								ring(key.x, key.y)
@@ -894,6 +906,7 @@ local function treeExtras()
 				}
 			end
 		end
+		table.sort(jewels, byNode)
 
 		-- The jewel each conquest comes from, by its conqueror (PoB shares that table, Abyss
 		-- jewels' per-node conquests too).
@@ -940,16 +953,21 @@ local function treeExtras()
 						alloc = spec.allocNodes[node.id] and true or nil,
 					}
 					for _, other in ipairs(node.linked or {}) do
-						local a, b = node.id, other.id
-						local key = b and (a < b and (a .. ":" .. b) or (b .. ":" .. a))
+						-- Always from the lower id, so the link reads the same whichever end
+						-- the walk reached first.
+						local from, to = node, other
+						if to.id and to.id < from.id then
+							from, to = other, node
+						end
+						local key = to.id and (from.id .. ":" .. to.id)
 						if key and not linked[key] then
 							linked[key] = true
-							local link = { a = a, b = b }
-							if other.group == node.group and other.o == node.o and node.o and node.o > 0
-								and node.angle and other.angle then
-								link.r = spec.tree.orbitRadii[node.o + 1]
+							local link = { a = from.id, b = to.id }
+							if to.group == from.group and to.o == from.o and from.o and from.o > 0
+								and from.angle and to.angle then
+								link.r = spec.tree.orbitRadii[from.o + 1]
 								-- Clockwise on screen from a to b the short way round.
-								link.cw = (other.angle - node.angle) % (2 * math.pi) < math.pi or nil
+								link.cw = (to.angle - from.angle) % (2 * math.pi) < math.pi or nil
 							end
 							links[#links + 1] = link
 						end
@@ -957,6 +975,15 @@ local function treeExtras()
 				end
 			end
 		end
+		table.sort(clusterNodes, function(a, b)
+			return a.id < b.id
+		end)
+		table.sort(links, function(a, b)
+			if a.a ~= b.a then
+				return a.a < b.a
+			end
+			return a.b < b.b
+		end)
 
 		out[index] = {
 			-- The tree PoB used: a spec on an older tree is calculated on the latest, so its
@@ -1025,7 +1052,13 @@ local function passives()
 		if a.name ~= b.name then
 			return a.name < b.name
 		end
-		return (a.effect or "") < (b.effect or "")
+		if (a.effect or "") ~= (b.effect or "") then
+			return (a.effect or "") < (b.effect or "")
+		end
+		if (a.type or "") ~= (b.type or "") then
+			return (a.type or "") < (b.type or "")
+		end
+		return (a.ascendancy or "") < (b.ascendancy or "")
 	end)
 	return out
 end
