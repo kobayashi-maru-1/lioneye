@@ -23,7 +23,7 @@ emcc -O3 -sUSE_ZLIB=1 \
 	-sSTACK_SIZE=1MB \
 	-sFORCE_FILESYSTEM=1 \
 	-sEXPORTED_FUNCTIONS=_pob_init,_pob_dofile,_pob_dostring,_pob_call,_pob_result,_pob_missing,_pob_memory \
-	-sEXPORTED_RUNTIME_METHODS=FS,cwrap
+	-sEXPORTED_RUNTIME_METHODS=FS,cwrap,HEAPU8
 
 cp "$here/boot.lua" "$out/boot.lua"
 (cd "$out" && sha256sum pob-runtime.mjs pob-runtime.wasm boot.lua > SHA256SUMS)

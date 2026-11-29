@@ -65,6 +65,17 @@ jobs:
       - name: Smoke test
         run: node pob-runtime/smoke-test.mjs pob-runtime/dist
 
+      - name: Get Path of Building at the pin
+        run: bash pob-runtime/fetch-pob.sh "$POB_COMMIT" pob-runtime/pob
+
+      # Loads PoB and Lioneye's bridge into the runtime and calculates the League page's
+      # builds, fetching timeless jewel files on demand.
+      - name: PoB load test
+        timeout-minutes: 15
+        run: >
+          node pob-runtime/pob-load-test.mjs pob-runtime/dist pob-runtime/pob
+          log-api/src/pob-host.lua "$POB_COMMIT" strats/builds/*.txt
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pob-runtime

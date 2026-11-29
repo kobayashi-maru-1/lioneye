@@ -46,6 +46,12 @@ end
 
 arg = arg or {}
 
+-- pob-host.lua writes its console lines with host_log (the exe's name for it).
+host_log = host_log or host_print
+
+-- Jewel files the worker has confirmed don't exist; host_fetch answers false for them.
+host_absent = host_absent or {}
+
 jit = jit or {
 	opt = {
 		start = function() end,

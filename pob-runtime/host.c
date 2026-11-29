@@ -109,9 +109,23 @@ static int l_deflate(lua_State *L) {
 }
 
 // host_fetch(name): a timeless jewel file PoB needs and the file system doesn't have.
-// Records the name and stops the calculation; see the note at the top.
+// Records the name and stops the calculation; see the note at the top. A name the worker
+// has confirmed doesn't exist (listed in the global table host_absent, for the normal end
+// of a jewel's .partN files) returns false instead, as the exe's host does.
 static int l_fetch(lua_State *L) {
   const char *name = luaL_checkstring(L, 1);
+  lua_getglobal(L, "host_absent");
+  if (lua_istable(L, -1)) {
+    lua_getfield(L, -1, name);
+    int absent = lua_toboolean(L, -1);
+    lua_pop(L, 2);
+    if (absent) {
+      lua_pushboolean(L, 0);
+      return 1;
+    }
+  } else {
+    lua_pop(L, 1);
+  }
   snprintf(missing, sizeof missing, "%s", name);
   return luaL_error(L, "LIONEYE_MISSING_FILE:%s", name);
 }
