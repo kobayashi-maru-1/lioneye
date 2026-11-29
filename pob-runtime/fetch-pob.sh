@@ -43,4 +43,16 @@ mkdir -p "$out"
 cp -R "$work/src/." "$out/"
 cp -R "$work/runtime/lua" "$out/lua"
 cp "$work/manifest.xml" "$work/LICENSE.md" "$out/"
+
+# PoB's own LuaJIT accepts a safe-navigation call, "(x)?.:lower()" (PoB 2.69.0,
+# Classes/CompareBuySimilar.lua, from PoB commit 779994cf50). Lua 5.2 doesn't. The value
+# is always a string there, so a plain call is the same; pob.codes makes the same fix
+# (its upstream/PROVENANCE.md). pob-load-test.mjs compiles every PoB file in the runtime
+# first, so any other syntax Lua 5.2 can't read fails the test with its file and line.
+file="$out/Classes/CompareBuySimilar.lua"
+if grep -q 'or tradeName)?\.:lower()' "$file"; then
+	sed -i 's/or tradeName)?\.:lower()/or tradeName):lower()/' "$file"
+	echo "Patched the safe-navigation call in Classes/CompareBuySimilar.lua"
+fi
+
 echo "PoB at $commit: $(find "$out" -type f | wc -l) files, $(du -sh "$out" | cut -f1)"

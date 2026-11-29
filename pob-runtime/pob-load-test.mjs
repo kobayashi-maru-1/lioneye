@@ -33,6 +33,7 @@ const memory = M.cwrap("pob_memory", "number", []);
 let t = now();
 let files = 0;
 let bytes = 0;
+const luaFiles = [];
 async function copyTree(dir) {
 	for (const entry of await readdir(dir, { withFileTypes: true })) {
 		const full = join(dir, entry.name);
@@ -45,6 +46,7 @@ async function copyTree(dir) {
 			M.FS.writeFile(target, data);
 			files++;
 			bytes += data.length;
+			if (target.endsWith(".lua")) luaFiles.push(target);
 		}
 	}
 }
@@ -67,6 +69,21 @@ if (init(POB, `${POB}/boot.lua`) !== 0) {
 	fail(`init: ${result()}`);
 	process.exit(1);
 }
+
+// Compile every PoB Lua file first (as the exe's bundled_lua_compiles test does), so any
+// syntax Lua 5.2 can't read shows up with its file and line instead of as one load error.
+const unreadable = [];
+for (const path of luaFiles) {
+	if (dostring(`local f, e = loadfile(${JSON.stringify(path)}) if not f then error(e, 0) end`) !== 0) {
+		unreadable.push(result());
+	}
+}
+if (unreadable.length > 0) {
+	fail(`${unreadable.length} of ${luaFiles.length} PoB Lua files don't compile on Lua 5.2:`);
+	for (const line of unreadable) console.log(`  ${line}`);
+	process.exit(1);
+}
+console.log(`PASS all ${luaFiles.length} PoB Lua files compile on Lua 5.2`);
 if (dofile(`${POB}/pob-host.lua`) !== 0) {
 	fail(`PoB start: ${result()}`);
 	process.exit(1);
