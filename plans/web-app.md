@@ -45,7 +45,8 @@ database (section 12, step 4).
     listed first, with when they last played. Friends can view a build read-only (stats,
     gear, skills, tree), copy its PoB code, compare it with their own build, and see its
     trade searches. A character's owner can **Remove** any of their characters from the
-    list, the current one included; playing it again puts it back. Members who don't run
+    list, the current one included; it comes back when it next becomes current (playing
+    another character and coming back to it, or picking it). Members who don't run
     the exe can add characters by picking them from their poe.ninja account's list.
     Characters from past leagues are folded under **Past leagues**. Only that player
     updates their characters (their engine view, or a tab of theirs), so with neither
@@ -86,16 +87,18 @@ database (section 12, step 4).
   (the ‹ › arrows on Tree, Gems and Gear) are stored with progress, so the bar and the
   guide show the same set.
 - **poe.ninja characters** work in any browser, through the Vercel function. poe.ninja
-  addresses a character by account, league and name (`log-api/src/ninja-character.rs:108-110`),
+  addresses a character by account, league and name (`log-api/src/ninja-character.rs:105-108`),
   and a character's build is the one with the same name on the person's account; if the
-  name appears in two leagues, poe.ninja's current flag wins, then the highest level
-  (`ninja-character.rs:131-147`). The player's engine view checks:
+  name appears in two leagues, poe.ninja's current flag wins, then the highest level (a
+  new rule; today's code only reads those two fields, `ninja-character.rs:131-147`). The
+  player's engine view checks:
   - their current character every 3 minutes, by its poe.ninja version (as the Live
     character feature does today, `web/src/components/LiveCharacter/index.tsx:33`)
   - while the current character isn't on poe.ninja yet (its re-reads can be an hour or
     more apart, `ninja-character.rs:17`), the account's character list every 3 minutes
     instead, until it appears
-  - their other characters when Lioneye starts; removed characters are skipped
+  - their other characters when Lioneye starts; removed characters are skipped, except
+    the current one
   - a character that was matched before keeps its last build if poe.ninja stops
     returning it
 
@@ -230,27 +233,40 @@ The engine view:
 
 - starts a new character at an "is now level 2" line shortly after entering The
   Twilight Strand (the start of Act 1), creates its `progress` and `characters` rows and
-  marks it current. If rows with that name already exist (a character deleted and made
-  again under the same name), they're reset instead: the reset counter rises, and the
-  build and the removed mark are cleared
+  marks it current, with its league unknown until poe.ninja matches it (level-up lines
+  don't name the league, `log-api/src/watcher.rs:19`). If a character with that name
+  already has a `progress` row (a character deleted and made again under the same name),
+  it's reset instead: the reset counter rises; the build, the league and the removed mark
+  are cleared; the match state goes back to **Not on poe.ninja yet**; and poe.ninja's
+  last version is kept, so a build is stored again only when poe.ninja's version is newer
+  (poe.ninja keeps listing the deleted character for an hour or more,
+  `log-api/src/ninja-character.rs:17`, and its old build mustn't come back). A character
+  that was only picked from poe.ninja (no `progress` row yet) isn't reset: it becomes
+  current, its source changes to the game log, and its `progress` row is created
 - otherwise follows only the current character's name; every other name is ignored, so
   a party member never creates a row
 - lets the person pick the current character by hand in settings (for an alt, or a
   character started before Lioneye)
 
 **Characters change through one function, `save_character()`,** for the engine view and
-tabs alike: it creates a character's `characters` and `progress` rows together, switches
-which one is current in the same statement (at most one current per person, enforced by
-a unique index), stores a poe.ninja build, and marks a character removed. A member who
-doesn't run the exe can also pick characters from their poe.ninja account's list in the
-web app; those show their poe.ninja build, with no campaign progress unless the exe
-plays them. `apply_progress()` clears a character's removed mark whenever its progress
-changes, and making a character current clears it too, so playing it again puts it back
-on the Characters list.
+tabs alike, and nothing else writes `characters`: it creates a character from the game
+log (its `characters` and `progress` rows together), switches which one is current in
+the same statement (at most one current per person, enforced by a unique index), stores
+a poe.ninja build, and marks a character removed. A member who doesn't run the exe can
+also pick characters from their poe.ninja account's list in the web app; a pick creates
+only the `characters` row, showing its poe.ninja build with no campaign progress, and
+its `progress` row is created when the exe first plays it.
 
-**Past leagues:** each character carries its league. The Characters section shows each
-member's characters in the current league, and folds the rest under **Past leagues**,
-still openable.
+**Remove** keeps a character off the list, even the one being played, until it next
+becomes current (after playing another character and coming back, or picking it by
+hand); making a character current clears the mark. Removed characters aren't checked on
+poe.ninja, except the current one.
+
+**Past leagues:** each character carries its league, filled in or corrected whenever
+poe.ninja matches it. Only GGG's current softcore trade challenge league counts as
+current (the league name the League page shows, section 13); its Hardcore and SSF
+versions, Standard and older leagues fold under **Past leagues**, still openable. A
+character whose league isn't known yet counts as current.
 
 Until a new character's row exists, the engine view keeps its progress in its own
 storage (section 7). Only the engine view following a log writes position and ticks from
@@ -624,7 +640,7 @@ Windows 10 and 11).
   - **During one exe run,** a log that shrinks or starts differently is read from the
     beginning, as today (`log_reader.rs:34-39`). A game restart doesn't go through that
     rule: closing the game ends the watch loop and the next game start builds a new
-    reader (`log-api/src/watcher.rs:164,207-210`). So when the watcher rebuilds the
+    reader (`log-api/src/watcher.rs:165,207-210`). So when the watcher rebuilds the
     reader after the game closed, on the same log path, and the fingerprint differs (a
     fresh `LatestClient.txt`, `watcher.rs:16`), it also starts at the beginning. The
     watcher also rebuilds the reader when the log setting changes (`watcher.rs:185-188`);
@@ -822,10 +838,10 @@ built into the exe (`log-api/src/server.rs:29`).
 | Removing a member | Delete their account; everything they own cascades |
 | What friends share | The Characters section (every member's characters, progress and poe.ninja builds), the League page; guide builds are private |
 | Characters from no exe | Members can pick characters from their poe.ninja account's list in the web app |
-| Past leagues on Characters | Folded under **Past leagues** per member, still openable |
-| Remove | On any of the owner's characters, the current one included; playing it again puts it back |
-| Reused character names | A new level-2 start under an existing name resets that character |
-| Characters list | A section of the League page, separate from reference builds: every member with every character they've played, the current one marked and first; each with its progress and its poe.ninja build (matched by name); friends view a build read-only, copy its code, compare it, and see its trade searches; the owner can **Remove** a character, and playing it again puts it back; only that player updates them (engine view, else one tab): the current character every 3 minutes, others when Lioneye starts; otherwise they show when they were **Updated**; characters without a poe.ninja build show progress and why (not listed yet, private profile, no account set, poe.ninja unreachable) |
+| Past leagues on Characters | Only the softcore trade challenge league counts as current; its Hardcore and SSF versions, Standard and older leagues fold under **Past leagues** per member, still openable; an unknown league counts as current |
+| Remove | On any of the owner's characters, the current one included; it stays off the list until it next becomes current |
+| Reused character names | A new level-2 start under a name with progress resets that character; poe.ninja's old build isn't reattached; a poe.ninja-picked character of that name just becomes current |
+| Characters list | A section of the League page, separate from reference builds: every member with every character they've played, the current one marked and first; each with its progress and its poe.ninja build (matched by name); friends view a build read-only, copy its code, compare it, and see its trade searches; the owner can **Remove** a character, and it comes back when it next becomes current; only that player updates them (engine view, else one tab): the current character every 3 minutes, others when Lioneye starts; otherwise they show when they were **Updated**; characters without a poe.ninja build show progress and why (not listed yet, private profile, no account set, poe.ninja unreachable) |
 | Results cache writes | Only through `store_result()`: fingerprint in use, current engine revision (an `engine` row Andy raises; admins see **Engine row out of date** on a mismatch), a row cap per code at the current revision, first stands; a refused store is quiet |
 | Each person's live channel | Only that person can join it |
 | Web releases before the cutover | `web-v*` tags, published as not latest; the new updater finds the highest signed `web-v*` itself |
@@ -1050,8 +1066,14 @@ built into the exe (`log-api/src/server.rs:29`).
    created from the game log, and friends' progress in the Characters section. **Gate:**
    - a new level-2 character in The Twilight Strand creates its rows and becomes current;
      a party member's level-up creates nothing
-   - a new character under an existing name resets that character's progress and build
-   - progress on a removed character puts it back on the list
+   - a new character under an existing name resets that character's progress, build and
+     league, and poe.ninja's old build for that name isn't reattached
+   - a character picked from poe.ninja, then started in the game, becomes current without
+     losing its build
+   - a removed character stays removed while it's played, and comes back when it next
+     becomes current
+   - a log-created character with no poe.ninja match yet counts as the current league
+     until matched
    - the current character's poe.ninja check switches to the account list while it isn't
      listed yet, and back once it is
    - a log setting change starts the new log at its end; a game restart reads the fresh
