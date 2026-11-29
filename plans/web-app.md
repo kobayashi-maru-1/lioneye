@@ -44,14 +44,18 @@ database (section 12, step 4).
   own. The PoB package is served from quadtens.com itself. Results are stored and reused,
   keyed on a fingerprint of the engine version, so a build already calculated opens at
   once and any engine change recalculates; every loadout, main skill, part and minion is
-  calculated up front. Only the latest version of each build is kept. **If step 1 shows
-  browser PoB can't match today's results or speed, the project stops.**
+  calculated up front. Only the latest version of each build is kept. A calculation that
+  can't download timeless jewel data fails, stores nothing and is retried. **If step 1
+  shows browser PoB can't match today's results or speed, or the engine view (below)
+  isn't reliable, the project stops.**
 - **The exe runs the web app hidden:** the exe hosts the live web app in an invisible
   WebView2 window (the Edge engine in Windows), the **engine view**. It works out route
   progress, ticks, level-ups and boss kills, every in-game bar tooltip (Campaign, Gems,
   Tree, Gear, Loadout, Health, Notes) and PoB calculations for followed files, with no
   browser tab open. It's the same code as the site, so nothing is ported and it never
   disagrees with the site (section 7).
+- **One PC at a time:** a person's exe runs the engine view on one PC at a time. Starting
+  Lioneye on a second PC takes over, and the first one's engine view stops.
 - **Progress per character:** one progress row per character, created at its first
   level-up; the person's settings remember the current character. The bar's set picks
   (the ‹ › arrows on Tree, Gems and Gear) are stored with progress, so the bar and the
@@ -81,7 +85,7 @@ database (section 12, step 4).
 | Part | Runs on | Does |
 |---|---|---|
 | Web app | Vercel (quadtens.com) | The guide, builds, trade lists, compare, settings, the League page and atlas planner. The existing `web/` app (React + Vite), deployed as static files. Not ported to Next.js, so upstream merges stay easy. The static files are public; all content comes from the database after sign-in |
-| PoB worker | Each browser and each engine view | A headless Web Worker running PoB Community on Lua 5.2 WebAssembly with Lioneye's PoB bridge (`log-api/src/pob-host.lua`). The worker script ships with the web app; its WebAssembly and PoB data (about 0.9 MB plus about 8 MB per typical build, by pob.codes' measurements) are served from quadtens.com and cached by the browser. Unloaded when idle |
+| PoB worker | Each browser and each engine view | A headless Web Worker running PoB Community on Lua 5.2 WebAssembly with Lioneye's PoB bridge (`log-api/src/pob-host.lua`). The worker script ships with the web app; its WebAssembly and PoB's files are served from quadtens.com and cached by the browser (today's whole PoB bundle is 5.3 MB zipped, 46 MB unpacked, `log-api/pob/pob.zip`). Unloaded when idle |
 | Vercel functions | Vercel | Fetch what the browser can't (the sites don't allow it): build links (pobb.in, pastebin, poe.ninja, maxroll, poedb, rentry), poe.ninja characters' PoB exports and poe.ninja's unique art lists (today `log-api/src/web_data.rs:20-27`), cached. Only those hosts (an allowlist), and redirects off the allowlist are refused; today's upstream proxy is open (`web/src/utility/index.tsx:161`). Members only: each call checks the Supabase sign-in and `is_member()`. A User-Agent naming Lioneye. Responses up to 4.5 MB (<https://vercel.com/docs/functions/limitations>). Never GGG's sites |
 | Browser direct | Each browser | RePoE data (its host already allows browsers; `base_items.json` is 8.3 MB, over the function cap) and anything else whose host allows it |
 | Database, sign-in, live channels | Supabase (QuadTens project) | Google sign-in, tables (section 3), private live channels (section 7), scheduled clean-up (section 3) |
@@ -112,9 +116,9 @@ revoked from `anon` and `public` unless it's meant for them.
 | `settings` | Private per-person settings (PoE account name, live character, current character, layout) | The person | The person |
 | `builds` | Title, notes, owner, current version | Members | Members edit title and notes; the owner can't be changed (trigger); the current version changes only through `finish_version()`; the owner and admins delete |
 | `versions` | The build's current version, plus one more while it calculates: the PoB code (size-capped), a hash of it, who made it (empty if they were removed) | Members | Members add rows; who made it is set from the signed-in person and can't be changed |
-| `results` | PoB results per version, loadout, main skill, part and minion (size-capped): stats, tree extras, Build health, and the engine fingerprint that made them | Members | Members, insert only: the first result stored for a version, loadout, skill, part, minion and engine fingerprint stands. The build's owner and admins can delete a version's results (**Recalculate**) |
+| `results` | PoB results per version, loadout and skill pick (size-capped): stats, tree extras, Build health, and the engine fingerprint and engine build time that made them. The skill pick is everything today's pick holds (`log-api/src/pob.rs:44-56`): skill id, socket group label and position, skill position, part, minion and minion skill. Config changes, Compare and poe.ninja live characters are calculated on the spot and never stored | Members | Members, insert only: the first result stored for a version, loadout, skill pick and engine fingerprint stands. The build's owner and admins can delete a version's results (**Recalculate**) |
 | `searches` | Saved trade searches per build or on their own | Members | Members |
-| `progress` | One row per person and character: ticked steps, position, route options, chosen build and loadout, set picks, act, zone, level, a reset counter and the route's data version | Members | The person, only through `apply_progress()` (below) |
+| `progress` | One row per person and character: ticked steps, position, route options, chosen build and loadout, set picks, act, zone, level, a reset counter, a row version and the route's data version | Members | The person, only through `apply_progress()` (below) |
 | `devices` | Each signed-in exe: name, last seen, Lioneye version, what it supports. Display only; the exe never reads it back | The person | The person's engine view |
 | `gamedata` | GGG's trade data lists, newest copy | Members | Members' engine views, through a function that checks the shape and size |
 | `releases` | The minimum exe version | Members | Andy, by hand in the dashboard (section 10) |
@@ -131,10 +135,11 @@ Results point at a version, and a version's code never changes, so a result alwa
 matches the exact code that was calculated.
 
 **Finishing a version** goes through one security-definer function, `finish_version()`.
-It checks the caller made the pending version and that its default loadout has results,
-makes it current, and deletes the old version and its results, even when someone else
-made them. A pending version replaced by a newer save goes the same way. A version still
-pending after about 30 minutes is dropped.
+Any member can call it once the pending version's default loadout has results (so if
+the importer's browser closes early, the next viewer finishes it). It makes the version
+current and deletes the old version and its results, even when someone else made them.
+A pending version replaced by a newer save goes the same way. A version still pending
+after about 30 minutes is dropped, and a new build left with no version is deleted.
 
 **Progress changes go through one function, `apply_progress()`,** as separate
 operations: tick, untick, move position, set route options, pick a set, reset. Each
@@ -150,8 +155,8 @@ the row and sets it as the current character in `settings`. Only the engine view
 following a log writes position and ticks from the game.
 
 **Clean-up:** a daily scheduled job (Supabase Cron) deletes versions left without a
-build, pending versions that timed out, and results made by an engine fingerprint older
-than the current one once fresh results exist.
+build, pending versions that timed out, builds with no version, and results whose engine
+build time is older than the newest stored for the same version, loadout and skill pick.
 
 Table names are single words so they need no hyphens or underscores. Migration files keep
 hyphenated names.
@@ -343,14 +348,39 @@ worker is only:
   loadout and skill, tree extras, Build health, compare)
 
 That needs no isolation headers, no UI renderer, and not pob-web's ZenFS file system
-(LGPL-3.0).
+(LGPL-3.0). pob-web's need for `SharedArrayBuffer` sits in its driver (its RPC and file
+system), not in the Lua build: the build uses Emscripten's default setjmp/longjmp, with
+no Asyncify or threads.
+
+**What Lioneye builds:** pob-web links Lua, its driver, renderer and file system into
+one module (`packages/driver/CMakeLists.txt`), so there's no Lua-only file to reuse.
+Lioneye writes its own small C host and build target:
+
+- the `atty303/lua` fork's sources, pinned to a commit (PoB needs its changes: compound
+  assignment, LuaJIT-style table sizing, the environment upvalue)
+- zlib for PoB's `Inflate` and `Deflate` (the headless wrapper's own versions are stubs
+  that return `""`)
+- Emscripten's in-memory file system holding PoB's files
+- a synchronous fetch for timeless jewel data
+- `GetTime()` kept returning 0, as the headless wrapper does: Lua 5.2's
+  `coroutine.running()` is truthy on the main thread, so a real clock would make PoB's
+  `pairsYield` (`Modules/Common.lua:645`) yield outside a coroutine
 
 - **Porting the bridge:** `pob-host.lua` uses no `bit`, `ffi`, `jit`, `string.buffer` or
   `goto`; only `unpack` needs the shim. `pairs` visits keys in a different order than
   LuaJIT, so the bridge sorts before it outputs anything.
 - **Timeless jewel data** is about 170 MB per PoB version (`pob-host.lua:27`), too big to
   bundle. The worker fetches a jewel's file on first use from raw.githubusercontent.com,
-  as the exe does today (`log-api/src/pob.rs`); step 1 confirms that address allows it.
+  as the exe does today (`log-api/src/pob.rs`); that address allows browser downloads.
+  - **A failed download never becomes a result.** Today the bridge remembers a failed
+    fetch as "no file" for the session (`pob-host.lua:44-46`), and PoB then calculates
+    without the jewel and raises no error (`Modules/DataLegionLookUpTableHelper.lua:46-48`).
+    In the worker, only a "doesn't exist" answer counts (the normal end of a jewel's
+    `.partN` files). Any other failure stops the calculation, stores nothing, isn't
+    remembered, and the calculation is retried.
+  - **Cached in the browser:** the big files (Glorious Vanity about 23 MB, each Abyss
+    jewel about 29 MB) are kept in the browser's Cache Storage, so they don't download
+    again after the worker unloads.
 - **Licenses:** MIT notices for PoB Community, pob-web, Lua and zlib, shown in the app and
   shipped with the package. PoB's `base64.lua` is LGPL-2: shipped unmodified with its
   notice.
@@ -362,8 +392,10 @@ That needs no isolation headers, no UI renderer, and not pob-web's ZenFS file sy
   numbers, fetches the package from quadtens.com (cached by the browser), and unloads
   after about 10 minutes idle, as the exe's PoB does today (`log-api/src/pob.rs:34-37`).
 
-**The engine fingerprint:** a hash of the PoB pin, `pob-host.lua` and the result format,
-made at deploy time. Every stored result carries it.
+**The engine fingerprint:** a hash of everything that can change a result: the PoB
+package's SHA-256 (PoB, the Lua fork, the C host), `pob-host.lua`, the worker's own code
+and the result format, made at deploy time. Every stored result carries it, together
+with the engine's build time, because hashes have no order.
 
 **Importing and changing builds:**
 
@@ -389,11 +421,11 @@ made at deploy time. Every stored result carries it.
 so friends keep seeing numbers. A save in PoB that doesn't change the code (same hash)
 makes no new version. Saves that arrive while a version is still calculating replace it.
 
-**Outdated:** a result whose engine fingerprint differs from the deployed one is
-**Outdated**, and the next browser on the current engine that opens it recalculates and
-stores fresh results. Any engine change counts, including a bridge fix, so a deploy that
-stored wrong results is cleared by the next fix. A tab still running older code (not yet
-reloaded) stores under its own, older fingerprint and never overwrites newer results.
+**Outdated:** a result whose engine build time is older than the browser's own engine is
+**Outdated**, and that browser recalculates and stores fresh results. Any engine change
+counts, including a bridge fix, so a deploy that stored wrong results is cleared by the
+next fix. A tab still running older code (not yet reloaded) sees newer results as
+current, uses them, and never stores over them.
 The build's owner and admins also have **Recalculate**, which deletes the version's
 results so they're calculated again.
 
@@ -438,22 +470,37 @@ Windows 10 and 11).
 - **The host bridge** (WebView2's message channel, local to the PC; no cloud). The exe
   accepts messages only from `https://quadtens.com`. Every message it carries:
   - **exe → engine view:** numbered log lines (chat already filtered,
-    `log-api/src/watcher.rs`), character info, followed-file contents, GGG trade data,
-    the session at sign-in, stored session data, bar presses, link tokens to relay, and
-    link outcomes
-  - **engine view → exe:** a "ready" with the last line number it handled, bar tooltips
-    and settings (today's `tip:*` and `overlay:` messages), presence details, session
-    data to store, a build's code for Save to PoB, and the progress queue to keep
+    `log-api/src/watcher.rs`), character info, the poe.ninja character list,
+    followed-file contents, GGG trade data, the session at sign-in, stored session data,
+    the last progress row it kept, bar presses, link tokens to relay, link outcomes, and
+    requests for a build's code (Save to PoB, Edit PoB)
+  - **engine view → exe:** a checkpoint (below), bar tooltips and settings (today's
+    `tip:*` and `overlay:` messages), presence details, session data to store, a build's
+    code, the build id for a file the exe follows, the minimum exe version from
+    `releases` (the exe has no session of its own), requests for link tokens, and
+    sign-out
 - **No lost lines:** today the exe drops lines nobody is listening for
   (`log-api/src/watcher.rs:198`). The exe numbers every line and keeps them on disk until
   the engine view confirms it handled them; after a reload, crash or slow start it
-  replays from the last confirmed number. The engine view's unsent progress operations
-  and a new character's progress before its first level-up are kept by the exe the same
-  way. If WebView2 reports its process failed, the exe recreates the engine view.
+  replays from the last confirmed number. If WebView2 reports its process failed, the exe
+  recreates the engine view.
+- **Checkpoints:** the engine view confirms lines and hands over its unsent progress
+  operations in one message (the last line handled, the queue, and the current progress
+  row), so a crash can't confirm a line without its operations. Each operation has an id,
+  so a replay never applies it twice, and every operation is absolute: a set pick says
+  which set, not "next" (today's bar arrows are relative, `AutoProgress/index.tsx:166`).
+  A new character's progress before its first level-up is kept the same way. The exe
+  caps the stored lines and clears them, the queue and the kept row on sign-out.
 - **Engine mode:** the web app knows it's the engine view when the WebView2 host bridge
   is present. Only then does it process log lines and write position and ticks from the
   game. Its own writes come back as change notices, so each progress operation carries
   its origin and the engine view ignores its own echoes.
+- **Resync:** change notices can be missed. `progress` carries a row version; the engine
+  view refetches the row when it reconnects, after a reload, or when a notice skips a
+  version. If Supabase is down when it reloads, it starts from the row the exe kept.
+- **One PC at a time:** the engine view announces itself in presence; when a newer one
+  for the same person appears on another PC, the older one stops processing and its exe
+  shows that Lioneye is running elsewhere.
 - **Memory:** desktop PoB alone takes about 500 MB today (`log-api/src/pob.rs:35`).
   The PoB worker unloads after about 10 minutes idle; step 1 measures the engine view
   with and without it.
@@ -509,8 +556,9 @@ to know which PCs are online.
 
 - **A separate exe.** The updater in current exes installs `lioneye.zip` from the
   latest GitHub release (`log-api/src/update.rs:32,345-349`). The new exe ships under a
-  different file name (for example `lioneye-web.zip`), so current exes find no update
-  and stay on their last version. Step 1 checks that a current exe handles a release
+  different file name (for example `lioneye-web.zip`, signed as
+  `lioneye-web.zip.minisig`), so current exes find no update and stay on their last
+  version. Step 1 checks that a current exe handles a release
   without `lioneye.zip` quietly. The README's download link changes to the new file.
 - **Nothing carried over.** Everyone starts fresh: no progress, build or settings move
   from the old exe. Atlas plans are the exception, through Export and Import.
@@ -553,7 +601,8 @@ built into the exe (`log-api/src/server.rs:29`).
 - **Shipping a change that needs a new exe:**
   1. release the exe first, working with both the current and the coming web app
   2. then push the web change and, if it's breaking, raise the minimum
-- **The exe checks the minimum** on start and every few hours. Below it, the exe
+- **The exe checks the minimum** on start and every few hours, read for it by the engine
+  view (the exe has no session of its own, and `releases` is members-only). Below it, the exe
   installs the update on start or, if already running, the tray shows **Update** and the
   web app blocks that exe's features with **Update**. Viewing still works.
 - **Install on start** remembers a version that failed to install and doesn't retry it
@@ -572,6 +621,13 @@ built into the exe (`log-api/src/server.rs:29`).
   - when the PoB pin changes, CI builds the package with Emscripten and attaches it to a
     GitHub release (for example tag `pob-<pin>`) with its SHA-256; released packages
     never change
+  - package releases are published as **not latest** (`--latest=false`). The exe updater
+    reads the repo's latest release (`log-api/src/update.rs:345-349`): a package release
+    marked latest would stall update checks for today's exes and break the README's
+    `releases/latest/download/lioneye.zip` link
+  - Vercel downloads the asset by its direct release URL, never through api.github.com,
+    so GitHub's API rate limits don't apply; files are named by hash and served as
+    unchanging
   - the web app's code names the exact package and its checksum; Vercel's build command
     downloads it from the public release, checks the checksum and adds it to the static
     output, so it's served from quadtens.com itself
@@ -602,7 +658,10 @@ built into the exe (`log-api/src/server.rs:29`).
 | Friends see each other's progress | Yes: character name, act, zone and level; log lines never leave the PC |
 | Who deletes a build | Its owner and admins |
 | Where PoB calculates | The browser: a minimal headless worker (pob-web's Lua 5.2 build and shims, PoB's headless wrapper, Lioneye's bridge); no isolation headers; the exe has no PoB |
-| If browser PoB fails step 1 | The project stops; everyone stays on the current exe |
+| If browser PoB or the engine view fails step 1 | The project stops; everyone stays on the current exe |
+| Timeless jewel download fails | The calculation fails, stores nothing and is retried |
+| Timing targets | Binding for Edge, Chrome and the engine view; Firefox only has to work |
+| PCs per person | One at a time; starting Lioneye on a second PC takes over |
 | Stored results | Stored and reused, keyed on an engine fingerprint; the first stored result per fingerprint stands; owner and admin **Recalculate** |
 | Versions kept | Latest only (plus one while calculating) |
 | What's calculated | Everything up front: every loadout, main skill, part and minion |
@@ -633,10 +692,10 @@ built into the exe (`log-api/src/server.rs:29`).
 
    | Test | Passes when |
    |---|---|
-   | Browser PoB matches today's exe | The headless worker and today's exe produce the same full `host_stats` and `host_compare` output (within rounding) for 20+ builds: every timeless jewel type, minions, triggers, cluster jewels, several loadouts each |
-   | Browser timings | With the game running: first result under about 5 seconds cold, each further calculation under about 300 ms, a large build fully calculated (every loadout, skill, part, minion) under about 2 minutes and 2 MB stored |
-   | Timeless jewel data | The worker fetches a jewel's file from raw.githubusercontent.com on first use |
-   | PoB package build and deploy | CI builds the package and attaches it to a release; Vercel's build downloads it, checks the checksum and serves it; a second package release leaves the first unchanged |
+   | Browser PoB matches today's exe | On the same PoB version on both sides, the headless worker and today's exe produce the same full `host_stats` and `host_compare` output for 20+ builds: every numeric value within 0.01% (or 1 for whole numbers), every other value identical. Builds cover every timeless jewel type (including Glorious Vanity and an Abyss jewel, with peak memory noted), minions, triggers, cluster jewels, an older passive tree, and several loadouts each |
+   | Browser timings | With the game running, in Edge, Chrome and the engine view: first result under about 5 seconds cold, each further calculation under about 300 ms, a large build fully calculated (every loadout, skill pick) under about 2 minutes and 2 MB stored. Firefox only has to work |
+   | Timeless jewel data | The worker fetches a jewel's file on first use and caches it; a forced download failure stores nothing and retries |
+   | PoB package build and deploy | CI builds the package and attaches it to a release marked not latest; today's exe still finds its own latest release; Vercel's build downloads the package, checks the checksum and serves it; a second package release leaves the first unchanged |
    | The engine view | The exe hosts quadtens.com in hidden WebView2 for a 3-hour play session with 10-minute sign-in tokens: no missed level-up or boss kill (Act 2-3 with a bandit choice and a boss kill), bar tooltips live with no tab, the sign-in keeps renewing; memory measured with the PoB worker loaded and unloaded |
    | Engine view resilience | A deploy mid-session, a killed WebView2 process and a start with quadtens.com unreachable each lose no log line once it's back |
    | Sign-in handoff | The system-browser PKCE sign-in (`127.0.0.1` or `localhost` return, wrong `state` refused, path answers once) hands a session to the engine view |
@@ -649,8 +708,8 @@ built into the exe (`log-api/src/server.rs:29`).
    | Google's sign-in screen | Published, not in Testing mode |
 
    **Go or stop:** Andy reviews the results and decides whether to build the web app. If
-   browser PoB can't match today's exe or meet the timings, the project stops and
-   everyone stays on the current exe.
+   browser PoB can't match today's exe or meet the timings, or the engine view isn't
+   reliable, the project stops and everyone stays on the current exe.
 2. **Empty QuadTens again:** clear the Vercel project, and in Supabase delete the tables,
    access rules, functions and every account left from step 1. Turn off Vercel preview
    deployments. Map the saved settings (section 9).
