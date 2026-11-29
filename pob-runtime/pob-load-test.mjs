@@ -3,8 +3,10 @@
 // Usage: node pob-load-test.mjs <dist-dir> <pob-dir> <pob-host.lua> <pob-commit> <build-code-file>...
 // Reports load time, time per calculation, memory, and each build's headline numbers.
 // Timeless jewel files are fetched on demand (fetch, write, retry), as the plan describes.
+// With POB_OUT set, writes each build's XML and JSON there (<name>.xml, <name>.json) for the
+// exe parity test (parity-compare.mjs).
 
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inflateSync } from "node:zlib";
@@ -13,6 +15,8 @@ const [distArg, pobArg, hostArg, commit, ...buildFiles] = process.argv.slice(2);
 const dist = resolve(distArg);
 const pobDir = resolve(pobArg);
 const POB = "/pob";
+const outDir = process.env.POB_OUT ? resolve(process.env.POB_OUT) : null;
+if (outDir) await mkdir(outDir, { recursive: true });
 const JEWEL_BASE = `https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/${commit}/src/`;
 
 const now = () => performance.now();
@@ -151,6 +155,7 @@ function decode(code) {
 
 for (const file of buildFiles) {
 	const name = file.split(/[\\/]/).pop();
+	const stem = name.replace(/\.[^.]*$/, "");
 	let xml;
 	try {
 		xml = decode(await readFile(file, "utf8"));
@@ -158,6 +163,7 @@ for (const file of buildFiles) {
 		fail(`${name}: couldn't decode (${err.message})`);
 		continue;
 	}
+	if (outDir) await writeFile(join(outDir, `${stem}.xml`), xml);
 	t = now();
 	const first = await stats(xml);
 	const firstTime = now() - t;
@@ -168,6 +174,7 @@ for (const file of buildFiles) {
 	t = now();
 	const second = await stats(xml);
 	const secondTime = now() - t;
+	if (outDir) await writeFile(join(outDir, `${stem}.json`), first.json);
 	const data = JSON.parse(first.json);
 	console.log(`PASS ${name}: first ${seconds(firstTime)}, again ${seconds(secondTime)}, ${first.json.length} bytes of JSON`);
 	console.log(`  loadout: ${JSON.stringify(data.loadout)}; ${Array.isArray(data.loadouts) ? data.loadouts.length : "?"} loadouts`);

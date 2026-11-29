@@ -497,9 +497,35 @@ mod tests {
     /// For working on pob-host.lua: runs the bundled PoB on a build and writes the guide's
     /// JSON. `POB_DUMP_XML=build.xml POB_DUMP_OUT=out.json cargo test dump_stats -- --ignored`
     /// (POB_DUMP_LOADOUT picks a loadout; POB_DUMP_COMPARE=1 writes Compare's full answer).
+    /// With POB_DUMP_DIR (a folder of `.xml` builds) instead of POB_DUMP_XML, POB_DUMP_OUT is a
+    /// folder: each build's JSON goes to `<name>.json`, or its error to `<name>.error.txt`, all
+    /// from one loaded PoB (the browser parity test, pob-runtime/parity-compare.mjs).
     #[test]
     #[ignore]
     fn dump_stats() {
+        if let Ok(dir) = std::env::var("POB_DUMP_DIR") {
+            let out = std::path::PathBuf::from(std::env::var("POB_DUMP_OUT").expect("POB_DUMP_OUT"));
+            std::fs::create_dir_all(&out).unwrap();
+            let mut builds: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "xml"))
+                .collect();
+            builds.sort();
+            assert!(!builds.is_empty(), "no .xml builds in {dir}");
+            let pob = super::Pob::load().unwrap();
+            for path in builds {
+                let name = path.file_stem().unwrap().to_string_lossy().to_string();
+                let xml = std::fs::read_to_string(&path).unwrap();
+                let started = std::time::Instant::now();
+                match pob.stats(&xml, None, None) {
+                    Ok(json) => std::fs::write(out.join(format!("{name}.json")), json).unwrap(),
+                    Err(err) => std::fs::write(out.join(format!("{name}.error.txt")), err).unwrap(),
+                }
+                println!("{name}: {:.2}s", started.elapsed().as_secs_f32());
+            }
+            return;
+        }
         let xml = std::fs::read_to_string(std::env::var("POB_DUMP_XML").expect("POB_DUMP_XML")).unwrap();
         let loadout = std::env::var("POB_DUMP_LOADOUT").ok();
         let pob = super::Pob::load().unwrap();

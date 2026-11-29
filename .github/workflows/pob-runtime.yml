@@ -1,6 +1,8 @@
 # Builds Lioneye's PoB runtime (pob-runtime/): pob-web's Lua 5.2 fork, lua-utf8, zlib and
 # a small C host, compiled to WebAssembly with a pinned Emscripten image, then runs the
-# smoke test. Step 1 of plans/web-app.md (web-proto branch only, for now).
+# smoke test, then the PoB load test. The parity job runs the exe's PoB (LuaJIT, the same
+# PoB release) on the same builds and compares the answers. Step 1 of plans/web-app.md
+# (web-proto branch only, for now).
 # Actions and the Emscripten image are pinned (commit SHAs, image digest).
 name: PoB runtime
 
@@ -9,6 +11,10 @@ on:
     branches: [web-proto]
     paths:
       - "pob-runtime/**"
+      - "log-api/src/pob-host.lua"
+      - "log-api/src/pob.rs"
+      - "log-api/fetch-pob.ps1"
+      - "log-api/build.rs"
       - ".github/workflows/pob-runtime.yml"
   workflow_dispatch:
 
@@ -72,6 +78,8 @@ jobs:
       # builds, fetching timeless jewel files on demand.
       - name: PoB load test
         timeout-minutes: 15
+        env:
+          POB_OUT: pob-runtime/out
         run: >
           node pob-runtime/pob-load-test.mjs pob-runtime/dist pob-runtime/pob
           log-api/src/pob-host.lua "$POB_COMMIT" strats/builds/*.txt
@@ -84,3 +92,65 @@ jobs:
             pob-runtime/dist/pob-runtime.wasm
             pob-runtime/dist/boot.lua
             pob-runtime/dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pob-browser-results
+          path: pob-runtime/out
+
+  # The exe's PoB (log-api, LuaJIT through mlua) on the builds the browser runtime just
+  # calculated, at the same PoB release, then a field-by-field comparison of the answers.
+  parity:
+    needs: build
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      # Must be the release at the build job's POB_COMMIT.
+      POB_TAG: v2.69.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pob-browser-results
+          path: parity/browser
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: log-api
+
+      # The exe embeds the built guide; these tests don't use it, so an empty folder will do.
+      - name: Empty guide folder
+        run: New-Item -ItemType Directory -Force web/dist | Out-Null
+
+      # Every Lua file of PoB at POB_TAG compiles with the exe's LuaJIT (after fetch-pob.ps1's fixes).
+      - name: Exe PoB compiles
+        working-directory: log-api
+        run: cargo test bundled_lua_compiles
+
+      - name: Exe answers
+        working-directory: log-api
+        timeout-minutes: 15
+        env:
+          POB_DUMP_DIR: ${{ github.workspace }}/parity/browser
+          POB_DUMP_OUT: ${{ github.workspace }}/parity/exe
+        run: cargo test dump_stats -- --ignored --nocapture
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Compare
+        run: node pob-runtime/parity-compare.mjs parity/browser parity/exe
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: pob-exe-results
+          path: parity/exe

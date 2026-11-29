@@ -29,10 +29,16 @@ fn main() {
     println!("cargo:rerun-if-changed=pob/pob.zip");
     println!("cargo:rerun-if-changed=pob/version.txt");
 
-    let args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "fetch-pob.ps1"];
+    // POB_TAG pins a PoB release (e.g. v2.69.0, for the browser parity test); else the latest.
+    println!("cargo:rerun-if-env-changed=POB_TAG");
+    let tag = std::env::var("POB_TAG").ok().filter(|tag| !tag.is_empty());
+    let mut args = vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "fetch-pob.ps1"];
+    if let Some(tag) = &tag {
+        args.extend(["-Tag", tag.as_str()]);
+    }
     let ok = ["pwsh", "powershell"]
         .iter()
-        .find_map(|shell| Command::new(shell).args(args).status().ok())
+        .find_map(|shell| Command::new(shell).args(&args).status().ok())
         .is_some_and(|status| status.success());
     if !ok {
         panic!("Couldn't get Path of Building. Run log-api/fetch-pob.ps1 (needs git and PowerShell).");
