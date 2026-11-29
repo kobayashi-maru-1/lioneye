@@ -829,7 +829,7 @@ built into the exe (`log-api/src/server.rs:29`).
    - **Tooltip delay:** the exe timestamps each log line as it reads it and each tooltip
      as it arrives; the exe reads the log once a second (`--heart-beat`), so delay is
      measured from the read. A level-up or zone change that switches loadout (the loadout
-     follows level, else act, else tree progress: `components/SetPager/index.tsx:31-36,51-60`,
+     follows level, else act, else tree progress: `components/SetPager/index.tsx:32-38,51-61`,
      `components/PobStats/index.tsx:377`) needs a fresh calculation, so those tooltips get
      the calculation target (about 5 seconds cold) plus the 2 seconds
    - **Missed events:** a script lists every level-up and boss kill in Client.txt and
@@ -873,7 +873,9 @@ built into the exe (`log-api/src/server.rs:29`).
      copy must change too, or pushes to `main` that touch its paths (`strats.yml:27-32`:
      styles, `web/public`, `web/package.json`, `package-lock.json`) would republish
      Pages from `main`. In the `github-pages` environment, replace `main` with `desktop`
-     as the allowed branch. Update `DESKTOP.md:473` ("A push to `main`") to match
+     as the allowed branch. Manual runs (`workflow_dispatch`, `strats.yml:14`) must pick
+     `desktop`, since the environment checks the run's branch. Update `DESKTOP.md:473`
+     ("A push to `main`") to match, including the manual-run note
    - then cut the `desktop` branch from `main`; `desktop.yml` and `sign-draft.ps1` are
      tag-driven and need no change, but DESKTOP.md's release steps say "on `desktop`"
    - "update strats" pushes go to `desktop` from now on
@@ -890,9 +892,11 @@ built into the exe (`log-api/src/server.rs:29`).
    moved. **Export** on the GitHub Pages planner, **Import** in the web app.
 5. **The new exe:** first rename the release file on `main` to `lioneye-web.zip`, so a
    stray `v*` tag on `main` can't publish a web-era exe under the old name. It's named
-   in `desktop.yml`, `sign-draft.ps1`, the signing tool
-   (`tools/sign-release/src/main.rs:26,173`, which refuses any other name) and the
-   updater (`log-api/src/update.rs:32,34`). `sign-draft.ps1` uses one shared build of
+   in `desktop.yml`, `tools/sign-release/sign-draft.ps1`, the signing tool
+   (`tools/sign-release/src/main.rs:26,173`, which refuses any other name, and
+   `tools/sign-release/Cargo.toml`), the updater (`log-api/src/update.rs:32,34`), the
+   tests of both (`update.rs:871,892,927-957`, `tools/sign-release/src/main.rs:360-362,389-390`)
+   and DESKTOP.md. `sign-draft.ps1` uses one shared build of
    the signing tool, so the tool accepts both names until the cutover, while `desktop`
    still releases `lioneye.zip`. Then remove the bundled PoB; system-browser sign-in; the engine view in
    hidden WebView2 with the host bridge; presence; `lioneye://` actions with `--link`, the
