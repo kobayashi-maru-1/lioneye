@@ -1,3 +1,6 @@
+// Step 1 prototype: in the exe's hidden engine view, the socket goes over WebView2's
+// message channel (does nothing elsewhere). Before anything opens one.
+import "./proto/engine-bridge";
 // First: notes whether storage was empty before anything writes to it.
 import "./state/saved-state";
 import { App } from "./containers";

@@ -451,7 +451,7 @@ async fn client(socket: WebSocket, state: AppState, this_pc: bool) {
     let mut guide = false;
     // This page's id for its linked PoB file (pob-files.rs Links): pages on this PC only.
     let page = this_pc.then(|| state.pob_links.page());
-    serve_client(socket, &state, &mut guide, page).await;
+    serve_client(Conn::Socket(socket), &state, &mut guide, page).await;
     if guide {
         state.guides.disconnected();
     }
@@ -461,8 +461,68 @@ async fn client(socket: WebSocket, state: AppState, this_pc: bool) {
     info!("Page disconnected");
 }
 
+/// Step 1 prototype (engine-view.rs): the web app hidden in WebView2 gets the guide's
+/// socket messages over WebView2's own message channel. It counts as a guide for its
+/// messages, not as an open guide window (bar buttons still open your guide).
+pub async fn bridge_client(
+    state: AppState,
+    to_page: tokio::sync::mpsc::UnboundedSender<String>,
+    from_page: tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    let mut guide = false;
+    let page = Some(state.pob_links.page());
+    serve_client(Conn::Bridge { to_page, from_page }, &state, &mut guide, page).await;
+    if let Some(page) = page {
+        state.pob_links.closed(page);
+    }
+    info!("Engine view disconnected");
+}
+
+/// A page's connection: its WebSocket, or the engine view's message channel.
+enum Conn {
+    Socket(WebSocket),
+    Bridge {
+        to_page: tokio::sync::mpsc::UnboundedSender<String>,
+        from_page: tokio::sync::mpsc::UnboundedReceiver<String>,
+    },
+}
+
+impl Conn {
+    /// False once the page is gone.
+    async fn send_text(&mut self, text: String) -> bool {
+        match self {
+            Conn::Socket(socket) => socket.send(Message::Text(text.into())).await.is_ok(),
+            Conn::Bridge { to_page, .. } => to_page.send(text).is_ok(),
+        }
+    }
+
+    /// Keeps a socket alive; the message channel needs none.
+    async fn ping(&mut self) -> bool {
+        match self {
+            Conn::Socket(socket) => socket.send(Message::Ping(Default::default())).await.is_ok(),
+            Conn::Bridge { to_page, .. } => !to_page.is_closed(),
+        }
+    }
+
+    /// The page's next message: None once it's gone, Some(None) for one that isn't text.
+    async fn recv(&mut self) -> Option<Option<String>> {
+        match self {
+            Conn::Socket(socket) => match socket.recv().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => None,
+                Some(Ok(Message::Text(text))) => Some(Some(text.to_string())),
+                Some(Ok(_)) => Some(None),
+            },
+            Conn::Bridge { from_page, .. } => from_page.recv().await.map(Some),
+        }
+    }
+
+    fn is_bridge(&self) -> bool {
+        matches!(self, Conn::Bridge { .. })
+    }
+}
+
 async fn serve_client(
-    mut socket: WebSocket,
+    mut socket: Conn,
     state: &AppState,
     guide: &mut bool,
     page: Option<u64>,
@@ -474,30 +534,22 @@ async fn serve_client(
     let mut pob_saved = state.pob_saved.subscribe();
     let mut ping = tokio::time::interval(Duration::from_secs(5));
 
-    if socket
-        .send(Message::Text(build_message().into()))
-        .await
-        .is_err()
-    {
+    if !socket.send_text(build_message().to_string()).await {
         return;
     }
     let first = status.borrow_and_update().message();
-    if socket.send(Message::Text(first.into())).await.is_err() {
+    if !socket.send_text(first).await {
         return;
     }
     let config = overlay_message(&overlay.borrow_and_update());
-    if socket.send(Message::Text(config.into())).await.is_err() {
+    if !socket.send_text(config).await {
         return;
     }
     let all = tips_message(&tips.borrow_and_update());
-    if socket.send(Message::Text(all.into())).await.is_err() {
+    if !socket.send_text(all).await {
         return;
     }
-    if socket
-        .send(Message::Text(state.saved.message().into()))
-        .await
-        .is_err()
-    {
+    if !socket.send_text(state.saved.message()).await {
         return;
     }
     info!("Page connected");
@@ -506,7 +558,7 @@ async fn serve_client(
         tokio::select! {
             line = lines.recv() => match line {
                 Ok(line) => {
-                    if socket.send(Message::Text(line.into())).await.is_err() { break; }
+                    if !socket.send_text(line).await { break; }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -514,40 +566,40 @@ async fn serve_client(
             changed = status.changed() => {
                 if changed.is_err() { break; }
                 let text = status.borrow_and_update().message();
-                if socket.send(Message::Text(text.into())).await.is_err() { break; }
+                if !socket.send_text(text).await { break; }
             },
             changed = overlay.changed() => {
                 if changed.is_err() { break; }
                 let text = overlay_message(&overlay.borrow_and_update());
-                if socket.send(Message::Text(text.into())).await.is_err() { break; }
+                if !socket.send_text(text).await { break; }
             },
             changed = tips.changed() => {
                 if changed.is_err() { break; }
                 let text = tips_message(&tips.borrow_and_update());
-                if socket.send(Message::Text(text.into())).await.is_err() { break; }
+                if !socket.send_text(text).await { break; }
             },
             saved = pob_saved.recv() => match saved {
                 Ok(text) => {
                     // Only pages on this PC link files.
                     if page.is_none() { continue; }
-                    if socket.send(Message::Text(text.into())).await.is_err() { break; }
+                    if !socket.send_text(text).await { break; }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = ping.tick() => {
-                if socket.send(Message::Ping(Default::default())).await.is_err() { break; }
+                if !socket.ping().await { break; }
             },
             incoming = socket.recv() => match incoming {
-                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
-                Some(Ok(Message::Text(text))) => {
+                None => break,
+                Some(Some(text)) => {
                     let text = text.as_str();
                     if text == "guide" && !*guide {
                         *guide = true;
                         // A bar button opened this guide: do the jump it asked for.
-                        if let Some(id) = state.guides.connected() {
+                        if !socket.is_bridge() && let Some(id) = state.guides.connected() {
                             let text = format!("jump:{id}");
-                            if socket.send(Message::Text(text.into())).await.is_err() { break; }
+                            if !socket.send_text(text).await { break; }
                         }
                     } else if let Some(json) = text.strip_prefix("overlay:") {
                         if let Ok(update) = serde_json::from_str::<OverlayUpdate>(json) {
@@ -604,7 +656,7 @@ async fn serve_client(
                             } else {
                                 "null"
                             };
-                            state.tips.send_if_modified(|tips| {
+                            let changed = state.tips.send_if_modified(|tips| {
                                 if tips.get(id).is_some_and(|old| old == json)
                                     || (!tips.contains_key(id) && tips.len() >= MAX_TIPS)
                                 {
@@ -613,6 +665,10 @@ async fn serve_client(
                                 tips.insert(id.to_string(), json.to_string());
                                 true
                             });
+                            // Step 1: when the engine view's tooltips arrive (delay targets).
+                            if changed && socket.is_bridge() {
+                                info!("Engine view tip: {id} ({} bytes)", json.len());
+                            }
                         }
                     } else if let Some(json) = text.strip_prefix("state:") {
                         // The guide's own window: its data changed. Written off the runtime.
@@ -625,7 +681,7 @@ async fn serve_client(
                         // The page counts its data as in the exe's copy only once it is.
                         if stored {
                             let text = format!("saved:{fingerprint}");
-                            if socket.send(Message::Text(text.into())).await.is_err() { break; }
+                            if !socket.send_text(text).await { break; }
                         }
                     } else if let Some(url) = text.strip_prefix("open:") {
                         // A link in an Edge window the exe opened (trade, wiki): opened in
@@ -653,7 +709,7 @@ async fn serve_client(
                         state.saved.offer(json);
                     }
                 }
-                Some(Ok(_)) => {}
+                Some(None) => {}
             },
         }
     }

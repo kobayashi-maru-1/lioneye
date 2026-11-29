@@ -14,6 +14,9 @@ mod character_log;
 #[cfg(windows)]
 mod edge;
 #[cfg(windows)]
+#[path = "engine-view.rs"]
+mod engine_view;
+#[cfg(windows)]
 #[path = "guide-move.rs"]
 mod guide_move;
 #[cfg(windows)]
@@ -73,6 +76,9 @@ struct Args {
     /// Set by an update: the old copy's process id, to wait for before serving
     #[arg(long, hide = true)]
     after_update: Option<u32>,
+    /// Step 1 prototype: run this web app address hidden in WebView2 (the engine view)
+    #[arg(long)]
+    engine_view: Option<String>,
 }
 
 impl Browser {
@@ -225,7 +231,13 @@ fn main() -> ExitCode {
     #[cfg(not(windows))]
     let opening = true;
     #[cfg(windows)]
+    let engine = args
+        .engine_view
+        .clone()
+        .map(|address| engine_view::EngineView::new(address, state.clone(), runtime.handle().clone()));
+    #[cfg(windows)]
     let bar = Bar {
+        engine,
         overlay: overlay::Overlay::new(&url, overlay_rx, zone_rx, &saved_overlay),
         ninja: ninja_window::NinjaWindow::new(ninja_rx),
         open_requests: open_rx,
@@ -266,6 +278,8 @@ fn main() -> ExitCode {
 /// The in-game bar and the guide-open requests from its buttons; both run on the tray thread.
 #[cfg(windows)]
 struct Bar {
+    /// Step 1 prototype: the web app hidden in WebView2 (--engine-view).
+    engine: Option<engine_view::EngineView>,
     overlay: overlay::Overlay,
     /// The poe.ninja sign-in window (hidden until needed).
     ninja: ninja_window::NinjaWindow,
@@ -389,6 +403,9 @@ fn wait(
             while bar.open_requests.try_recv().is_ok() {}
             bar.overlay.tick();
             bar.ninja.tick();
+            if let Some(engine) = &mut bar.engine {
+                engine.tick();
+            }
             return;
         }
         if bar.open_requests.try_recv().is_ok()
@@ -401,6 +418,9 @@ fn wait(
         bar.overlay.tick();
         bar.ninja.tick();
         bar.placement.tick();
+        if let Some(engine) = &mut bar.engine {
+            engine.tick();
+        }
     };
     match tray::run(status, stopped_rx, updater, || show_guide(browser(), url), tick) {
         Ok(tray::Exit::Quit) => {
