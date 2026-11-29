@@ -127,15 +127,15 @@ revoked from `anon` and `public` unless it's meant for them.
 | `profiles` | Display name | Members | The person |
 | `settings` | Private per-person settings (PoE account name, live character, current character, layout) | The person | The person |
 | `builds` | Title, notes, owner, current version | Members | Members edit title and notes; the owner can't be changed (trigger); the current version changes only through `finish_version()`; the owner and admins delete |
-| `versions` | The build's current version, plus one more while it calculates: the PoB code (size-capped), a hash of it, who made it (empty if they were removed) | Members | Members add rows; who made it is set from the signed-in person and can't be changed |
+| `versions` | A shared build's current version, plus one more while it calculates; or a League page PoB entry's frozen copy (section 13). The PoB code (size-capped), a hash of it, who made it (empty if they were removed) | Members | Members add rows; who made it is set from the signed-in person and can't be changed |
 | `results` | PoB results per version, loadout and skill pick (size-capped): stats, tree extras, Build health, and the engine revision that made them. The skill pick is everything today's pick holds (`log-api/src/pob.rs:44-56`): skill id, socket group label and position, skill position, part, minion and minion skill. Config changes, Compare and poe.ninja live characters are calculated on the spot and never stored | Members | Members, insert only: the first result stored for a version, loadout, skill pick and engine revision stands. The build's owner and admins can delete a version's results (**Recalculate**) |
 | `searches` | Saved trade searches per build or on their own | Members | Members |
 | `progress` | One row per person and character: ticked steps, position, route options, chosen build and loadout, set picks, act, zone, level, a reset counter, a row version and the route's data version | Members | The person, only through `apply_progress()` (below) |
 | `devices` | Each signed-in exe: name, last seen, Lioneye version. Display only; the exe never reads it back | The person | The person's engine view |
 | `gamedata` | GGG's trade data lists, newest copy | Members | Members' engine views, through a function that checks the shape and size |
 | `releases` | The minimum exe version | Members | Andy, by hand in the dashboard (section 10) |
-| `league` | League page entries (section 13): type, league, owner, the type's fields, timestamps | Members | Members add, through `add_league_entry()` (checks each type's fields); the owner and admins edit and delete; the cheat sheets by Andy |
-| `votes` | One upvote per member per League page entry | Members | The person (their own vote) |
+| `league` | League page entries (section 13): type, owner, the type's fields, an upvote count, timestamps, an edited flag | Members | Only through `add_league_entry()` and `edit_league_entry()`, which check each type; the owner and admins edit and delete; cheat sheets by Andy only |
+| `votes` | One upvote per member per League page entry | The person (their own vote only) | The person (their own vote); the entry's count is kept by the database |
 | `atlas` | Saved atlas plans per person, and shared ones | Members (shared), the person (own) | The person |
 
 **Per-PC settings** (game log, browser) stay in the exe's own `settings.json`
@@ -211,9 +211,10 @@ deleted account's token stays valid until it expires
 2. Run `remove_member()` in the SQL editor. It:
    - deletes the builds they own, with those builds' versions, results and searches
    - clears the maker on their versions of other people's builds (those stay)
-   - deletes their progress, settings, devices, profile, atlas plans and League page
-     entries (or the tables cascade from the account), so deleting the account doesn't
-     fail on leftovers
+   - deletes their progress, settings, devices, profile, atlas plans, League page entries
+     (with their PoB entries' frozen versions and results) and votes, updating the
+     upvote counts (or the tables cascade from the account), so deleting the account
+     doesn't fail on leftovers
 3. Delete their account under Authentication.
 
 **Live channels:**
@@ -741,7 +742,10 @@ built into the exe (`log-api/src/server.rs:29`).
 | Database changes | Live only, by hand, after an export |
 | Keep Supabase awake | No; restore by hand when a league starts |
 | League page and atlas planner | Everything behind sign-in, including cheat sheets; the **Old** atlas tab retired; the GitHub Pages versions frozen for one league after the cutover, then retired |
-| League page contributions | Every member adds atlas trees, trade searches, PoB builds, regex strings, and videos and links (section 13); a type picker and a form per type; live at once; the owner and admins edit and delete; upvotes; new types added in code |
+| League page contributions | Every member adds atlas trees, trade searches, PoB builds, regex strings, and videos and links (section 13); a type picker and a form per type; live at once; the owner and admins edit and delete; upvotes (counts only); new types added in code |
+| League page trade links | Links with the search inside are unpacked (viewer's league and search type applied); links copied from the trade site are opened as pasted |
+| League page PoB entries | A frozen copy, separate from shared builds; **Add to builds** makes a shared build from it |
+| League page and leagues | Not split by league; the name shown is GGG's current league; content carries over; Claude reviews it with Andy before each league |
 | Address | quadtens.com |
 | Deploys | Every change on `main` goes live; previews off; during step 1, the throwaway `web-proto` branch instead |
 | Today's exe until the cutover | Released from a `desktop` branch cut before step 3 |
@@ -893,10 +897,18 @@ built into the exe (`log-api/src/server.rs:29`).
    from the database. The **Old** tab (an embedded third-party planner) is retired, not
    moved. **Export** on the GitHub Pages planner, **Import** in the web app. Then the
    contributions (section 13): the type registry, **Add** with the type picker, forms
-   with checks and preview, the five launch types, upvotes, and today's cards imported
-   as entries. **Gate:** each type's checks refuse a bad entry (a code that doesn't
-   decode, a non-trade link, a non-https link, an over-long regex), and text with HTML
-   in it shows as plain text.
+   with checks and preview, the five launch types and the cheat sheet type, upvotes, and
+   today's page imported and cleaned. Check the game's search box limit in game and set
+   the shared constant. **Gate:**
+   - the form refuses bad entries: a code that doesn't decode, a non-trade link, an
+     over-long regex
+   - the database refuses bad entries sent straight to it, on add and on edit
+   - `javascript:` links, look-alike trade site hosts and links with a user name or
+     password are refused; HTML in any text shows as plain text
+   - a non-owner can't edit or delete an entry
+   - one vote per member, and nobody can read who voted
+   - every imported card opens, and no imported build carries a `Unique ID:` line
+   - a removed member's entries and votes go, and counts update
 5. **The new exe:** first rename the release file on `main` to `lioneye-web.zip`, so a
    stray `v*` tag on `main` can't publish a web-era exe under the old name. It's named
    in `desktop.yml`, `tools/sign-release/sign-draft.ps1`, the signing tool
@@ -937,35 +949,73 @@ can edit or delete it. The cheat sheets stay Andy's.
    card.
 3. **Save**. The card appears for everyone at once.
 
-**A type registry:** each type is one definition in code: its fields, the checks and
-tidying it needs, and how its card looks. The picker, the form, the preview, the
-database check (`add_league_entry()`) and the page all read the registry, so a new type
-is a new definition plus its card, not a rebuild. New types are added by Andy, in code.
+**A type registry:** each type is one definition in the web app's code: its fields, the
+checks and tidying it needs, and how its card looks. The picker, the form and the
+preview read it. New types are added by Andy, in code.
+
+**Checks happen in two places:**
+
+- **In the browser,** by the registry: everything, including what only the browser can
+  do (decoding a PoB code and stripping private details from it, parsing an atlas link).
+- **In the database,** by `add_league_entry()` and `edit_league_entry()` (SQL can't run
+  the registry or decode a code): each type's shape, field sizes, link scheme and host,
+  and the characters a PoB code may contain. These checks are generated from the
+  registry, and a new type's database check is a database change applied as section 10
+  says (before the push that adds the type).
+- Entries are only written through those two functions; there are no direct inserts or
+  updates. An edit keeps the entry's type and owner, and keeps its upvotes; the card
+  shows **Edited**.
 
 **Types at launch:**
 
 | Type | Fields | Checks and tidying | Card |
 |---|---|---|---|
-| Atlas tree | Title, notes, link (our planner, poeatlasplanner.com or GGG's), or a plan saved in our planner | The link opens in our planner; point count read from it | Title, points, **Open** |
-| Trade search | Title, notes, build it's for (optional), trade link | Must be a `pathofexile.com/trade/search/...` link; unpacked into its query, so the page applies the current league and search type (as the Trade List does) | Title, build, **Search** (opens in the friend's browser) |
-| PoB build | Title, notes, a PoB code or a build link (pobb.in, pastebin, poe.ninja, maxroll, poedb, rentry, through the Vercel function) | The code must decode; account, character and realm names and item unique ids removed; size-capped. It's also saved as a shared build (section 3), so it's calculated and opens in the guide | Title, class and ascendancy, main skill, key stats from stored results, **Open**, **Copy code** |
-| Regex string | Title, the string, where it's used (vendor, map device, stash, other), what it matches | Within the game's search box length limit | Title, where, the string, **Copy** |
-| Video or link | Title, link, what it covers, optional start time | `https` only; a YouTube start time is added to the link | Title, site, what it covers, **Open** (new tab) |
+| Atlas tree | Title, notes, mechanics, a link (our planner, poeatlasplanner.com or GGG's) or a plan from the member's own saved plans | Read with the planner's own link parser (`web/src/atlas/lib/links.ts:461-476`), which also reads GGG's links (today's `atlasTreeUrl`, `web/src/state/atlas.ts:38-44`, refuses them). Only the plan itself (the `t=` part) is stored, so entries don't depend on any outside planner page staying up. A plan from the member's saved plans is copied in, since saved plans are private | Title, mechanics, points (counted when the card shows, from the tree data), **Open** in our planner |
+| Trade search | Title, notes, build it's for (optional), a trade link | Must be a `pathofexile.com/trade/search/...` link. A link with the search inside it (`?q=`, as Lioneye builds them, `web/src/components/Gear/trade-query.ts:469-471`) is unpacked, so the card applies the viewer's league and search type as the Trade List does. A link copied from the trade site (`/trade/search/<league>/<id>`) keeps its search on GGG's side, so it's stored and opened exactly as pasted, with its own league | Title, build, **Search** (opens in the viewer's browser) |
+| PoB build | Title, notes, a PoB code or a build link (pobb.in, pastebin, poe.ninja, maxroll, poedb, rentry, through the Vercel function) | The code must decode, with its decompressed size capped. Private details are stripped: the `<Import>` element emptied (account, character, realm, `importLink` and hashes) and every item's `Unique ID:` line dropped (as Compare does, `web/src/components/Compare/run.ts:44`). The entry keeps this **frozen copy**: its own version, separate from the shared builds, calculated and stored like any version (section 6) | Title, class and ascendancy, main skill, key stats (default loadout and main skill; PoB's saved stats until calculated), **Open** (read-only in the guide), **Copy code**, **Add to builds** (makes a shared build from the copy) |
+| Regex string | Title, the string, where it's used (vendor, map device, stash, other), what it matches | Within the game's search box limit: one shared constant with the gem regex (today 50, `web/src/state/gem-regex.ts:8`; guides say the game now takes 250; step 4 checks in game and sets it) | Title, where, the string, **Copy** |
+| Video or link | Title, link, what it covers, optional start time | Parsed as a URL: `https` only, no user name or password in it; the card shows the real host. For YouTube, the start time replaces any `t=` already in the link | Title, host, what it covers, **Open** (new tab) |
+| Cheat sheet | Andy only | Admin-only type | As today's cheat sheet sections |
 
 **Upvotes:** one per member per entry, toggled by tapping it. Each section sorts by votes,
-then newest. Members see the count, not who voted.
+then newest. Each member can read only their own vote; the entry keeps a running count
+(updated by the database), so nobody can see who voted. `remove_member()` also removes
+their votes.
 
 **Safety:**
 
 - All text shows as plain text, never as HTML; links open in a new tab with no access
-  back to the page.
-- `add_league_entry()` checks every field against its type again on the server, caps
-  sizes, and limits how many entries a member can add a minute.
-- Trade, build and video links are checked by type; nothing is embedded or fetched by
-  the page except build links (through the Vercel function's allowlist).
+  back to the page. `javascript:` and other non-`https` links, look-alike hosts for the
+  trade site, and links carrying a user name or password are refused.
+- The database functions cap sizes and limit how many entries a member can add a minute.
+- Nothing is embedded or fetched by the page except build links, through the Vercel
+  function's allowlist.
 
-**Leagues:** each entry belongs to a league. The page shows the current league; older
-leagues stay readable under their league name.
+**Leagues:** the page isn't split by league. Its content mostly carries over from league
+to league. The league name it shows is GGG's current league, from the trade site's league
+list the exes upload (`gamedata`); a league change only updates the name, never hides
+entries. Before each league starts, Andy has Claude review the page for what needs
+changing, for example:
 
-**Moving today's page:** the current League page's builds, trade searches and atlas trees
-(in `strats/`) are imported once as entries owned by Andy (step 4).
+- trade links copied from the trade site, which keep their old league
+- atlas trees and farming notes the new patch changes (only the current atlas tree
+  ships, so an older plan's point count can be off until it's updated)
+- builds that need a new version
+
+**Trade searches in two places:** `searches` (section 3) holds a shared build's own trade
+list; the League page's Trade section shows only its own Trade search entries.
+
+**Moving today's page** (step 4): today's League page content (`strats/`) is imported
+once as entries owned by Andy, each run through its type's tidying. That cleaning
+matters: today's Flicker Strike Slayer build (`strats/builds/flicker-strike-slayer.txt`)
+still carries 29 item `Unique ID:` lines inside its code. Every kind of card on today's
+page gets a home:
+
+- builds and their per-build headings
+- single and multi-link trade cards
+- the regex card (`strats/index.html:359`)
+- Holy Relic upgrades (`strats/index.html:266-320`)
+- each atlas card with its mechanics
+- links to `gear.html`, which die when GitHub Pages retires, so they become entries
+  that open the guide instead
+
