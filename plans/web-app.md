@@ -766,8 +766,9 @@ built into the exe (`log-api/src/server.rs:29`).
      build command that runs both seed steps the exe's workflow runs today
      (`.github/workflows/desktop.yml:40-48`), and the Supabase keys added. Preview
      deployments off now, so pushes to `main` (League page updates) don't build
-     previews. Confirm `www.quadtens.com` redirects to `quadtens.com`, since the bridge's
-     address check is exact
+     previews. Make `quadtens.com` the primary domain and redirect `www.quadtens.com` to
+     it: today the opposite happens (`quadtens.com` answers 307 to `www`), and the
+     bridge's address check and Supabase's site address both expect `https://quadtens.com`
    - **Supabase** (QuadTens project): restored if paused; Google sign-in turned on;
      `127.0.0.1` and `localhost` return addresses (with the wildcard) allowed, including
      the test exe's port; 10-minute tokens; the sign-up hook and a `members` table;
@@ -794,9 +795,11 @@ built into the exe (`log-api/src/server.rs:29`).
      (`update.rs:86-88`), so the test exe gets a build-time repo override, and one real
      signed release (zip and signature, same tag) is copied into the scratch repo as its
      latest. Public, because Vercel's build downloads the PoB package from it
-   - **Andy's normal exe is quit during tests.** `--address` changes the port but not the
-     data folder: every copy shares `%LOCALAPPDATA%\exile-leveling` (settings, the
-     WebView2 folder; `log-api/src/main.rs:279`). The test exe runs on its own port
+   - **Andy's normal exe is quit during tests.** `--address` keeps settings and saved state
+     separate per port (`log-api/src/main.rs:96-102`), but every copy shares the WebView2
+     folders (`log-api/src/overlay.rs:383`, `log-api/src/ninja-window.rs:336`), the bar's
+     `overlay.json` (`overlay.rs:89`), the log and the cache. The test exe runs on its own
+     port
 
    **The engine view prototype** (thrown away in step 2):
    - today's guide, deployed from `web-proto` to quadtens.com, with the exe's `/api`
@@ -806,8 +809,9 @@ built into the exe (`log-api/src/server.rs:29`).
      - stats: the headless PoB worker
      - RePoE data: fetched by the browser directly
      - poe.ninja art lists: one Vercel function
-     - GGG trade lists and character info (today `/api/data` and `/api/character`,
-       `log-api/src/web_data.rs:31-41`): bridge messages from the test exe
+     - GGG trade lists (today `/api/data`, `log-api/src/web_data.rs:31-41`) and character
+       info (today `/api/character`, read from the game's log, `log-api/src/server.rs:342-362`):
+       bridge messages from the test exe
    - run hidden in WebView2 by a test build of the exe, with a small bridge: numbered log
      lines in with replay, tooltips out, and one test message that loads a build code
    - checks its deployed version and reloads itself (as **New version** will)
@@ -824,7 +828,8 @@ built into the exe (`log-api/src/server.rs:29`).
      WebView2 tree (not the bar's), peak over the run
    - **Tooltip delay:** the exe timestamps each log line as it reads it and each tooltip
      as it arrives; the exe reads the log once a second (`--heart-beat`), so delay is
-     measured from the read. A level-up that switches loadout (the loadout follows level,
+     measured from the read. A level-up or zone change that switches loadout (the loadout
+     follows level, else act, else tree progress: `components/SetPager/index.tsx:31-36,51-60`,
      `components/PobStats/index.tsx:377`) needs a fresh calculation, so those tooltips get
      the calculation target (about 5 seconds cold) plus the 2 seconds
    - **Missed events:** a script lists every level-up and boss kill in Client.txt and
@@ -843,7 +848,7 @@ built into the exe (`log-api/src/server.rs:29`).
    | Browser timings | With the game running, in Edge, Chrome and the engine view: first result under about 5 seconds cold, each further calculation under about 300 ms, a large build fully calculated (every loadout, skill pick) under about 2 minutes and 2 MB stored. Firefox only has to work |
    | Timeless jewel data | The worker fetches a jewel's file on first use and caches it; a forced download failure stores nothing and retries |
    | PoB package build and deploy | On the scratch repo: CI builds the package and attaches it to a release marked not latest; today's exe still finds its own latest release; Vercel's build downloads the package, checks the checksum and serves it; a second package release leaves the first unchanged |
-   | The engine view | The prototype runs hidden for a 3-hour session (the recorded session, then live play) with 10-minute sign-in tokens: no missed level-up or boss kill, the party member's level-up ignored, every bar tooltip (Campaign, Gems, Tree, Gear, Loadout, Health, Notes) updated within 2 seconds of each zone change or level-up with no tab open (within the calculation target plus 2 seconds when a level-up switches loadout), the sign-in keeps renewing; memory under about 1 GB with the PoB worker loaded and about 300 MB with it unloaded |
+   | The engine view | The prototype runs hidden for a 3-hour session (the recorded session, then live play) with 10-minute sign-in tokens: no missed level-up or boss kill, the party member's level-up ignored, every bar tooltip (Campaign, Gems, Tree, Gear, Loadout, Health, Notes) updated within 2 seconds of each zone change or level-up with no tab open (within the calculation target plus 2 seconds when a level-up or zone change switches loadout), the sign-in keeps renewing; memory under about 1 GB with the PoB worker loaded and about 300 MB with it unloaded |
    | Live channel in the hidden engine view | Through the same 3 hours, a private channel with presence stays joined across every token renewal; a message sent from another session every few minutes arrives within about 5 seconds, none missed |
    | Engine view resilience | A deploy mid-session, a killed WebView2 renderer process, a killed WebView2 browser process and a start with quadtens.com unreachable each lose no log line once it's back. If the hidden view fails, a visible-but-unshown WebView2 window is tried before calling the engine view unreliable |
    | Sign-in handoff | The system-browser PKCE sign-in (`127.0.0.1` or `localhost` return, wrong return value refused, path answers once) hands a session to the engine view |
@@ -862,11 +867,16 @@ built into the exe (`log-api/src/server.rs:29`).
    access rules, functions and every account left from step 1. Map the saved settings
    (section 9). Branches:
    - delete the `web-proto` branch and point Vercel's production branch at `main`
-   - cut the `desktop` branch from `main`; `desktop.yml` and `sign-draft.ps1` are
+   - first, on `main`, point the GitHub Pages workflow at `desktop`: in `strats.yml` the
+     trigger becomes `branches: [desktop]` (today `strats.yml:15-16`) and the checkout
+     `ref: desktop`. A push runs the workflow file from the pushed commit, so `main`'s
+     copy must change too, or pushes to `main` that touch its paths (`strats.yml:27-32`:
+     styles, `web/public`, `web/package.json`, `package-lock.json`) would republish
+     Pages from `main`. In the `github-pages` environment, replace `main` with `desktop`
+     as the allowed branch. Update `DESKTOP.md:473` ("A push to `main`") to match
+   - then cut the `desktop` branch from `main`; `desktop.yml` and `sign-draft.ps1` are
      tag-driven and need no change, but DESKTOP.md's release steps say "on `desktop`"
-   - point the GitHub Pages workflow (`strats.yml`) at `desktop` (its trigger and
-     checkout) and add `desktop` to the `github-pages` environment's allowed branches;
-     "update strats" pushes go to `desktop` from now on
+   - "update strats" pushes go to `desktop` from now on
 3. **Web app, no exe:** deploy `web/` to quadtens.com, Google sign-in, the members check,
    tables and row rules, the storage fixes, the Vercel functions, **New version**, the
    PoB worker with stored results. Builds and trade searches shared and calculated in
@@ -878,9 +888,13 @@ built into the exe (`log-api/src/server.rs:29`).
    searches, atlas trees) and our atlas planner into the web app behind sign-in, all
    from the database. The **Old** tab (an embedded third-party planner) is retired, not
    moved. **Export** on the GitHub Pages planner, **Import** in the web app.
-5. **The new exe:** first rename the release file on `main` (`desktop.yml` and
-   `sign-draft.ps1` name `lioneye.zip`) to `lioneye-web.zip`, so a stray `v*` tag on
-   `main` can't publish a web-era exe under the old name; remove the bundled PoB; system-browser sign-in; the engine view in
+5. **The new exe:** first rename the release file on `main` to `lioneye-web.zip`, so a
+   stray `v*` tag on `main` can't publish a web-era exe under the old name. It's named
+   in `desktop.yml`, `sign-draft.ps1`, the signing tool
+   (`tools/sign-release/src/main.rs:26,173`, which refuses any other name) and the
+   updater (`log-api/src/update.rs:32,34`). `sign-draft.ps1` uses one shared build of
+   the signing tool, so the tool accepts both names until the cutover, while `desktop`
+   still releases `lioneye.zip`. Then remove the bundled PoB; system-browser sign-in; the engine view in
    hidden WebView2 with the host bridge; presence; `lioneye://` actions with `--link`, the
    pipe, tokens, the rate limit and the Save to PoB confirm; the file watch feeding the
    engine view; install on start; the minimum version check; trade data. **Gate:** every
