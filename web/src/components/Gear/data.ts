@@ -1,3 +1,4 @@
+import { WEB_MODE, webData } from "../../proto/web-mode";
 import { persistentAtom } from "../../state";
 import { useAtom } from "jotai";
 import { useEffect, useState } from "react";
@@ -13,10 +14,13 @@ function getData<T>(name: string, params: Record<string, string> = {}) {
   const url = `/api/data/${name}${query ? `?${query}` : ""}`;
   let request = requests.get(url) as Promise<T> | undefined;
   if (!request) {
-    request = fetch(url).then((response) => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json() as Promise<T>;
-    });
+    // lioneye.dev (step 1 prototype): from where the site can get it.
+    request = WEB_MODE
+      ? (webData(name, params) as Promise<T>)
+      : fetch(url).then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json() as Promise<T>;
+        });
     // A failed download is tried again next time it's asked for.
     request.catch(() => requests.delete(url));
     requests.set(url, request);

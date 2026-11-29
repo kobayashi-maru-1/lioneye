@@ -5,6 +5,7 @@
 // wait long; leaving the page stops the rest.
 
 import { readStats } from "../PobStats";
+import { WEB_MODE, workerCompare } from "../../proto/web-mode";
 import type { MainSkillPick } from "../../state/main-skill";
 import {
   type Calculated,
@@ -50,6 +51,17 @@ async function calculate(
   full: boolean,
   signal: AbortSignal,
 ): Promise<Calculated> {
+  // lioneye.dev (step 1 prototype): the PoB worker in this page.
+  if (WEB_MODE) {
+    const raw = (await workerCompare(withoutIds(xml), loadout, pick, full, signal)) as {
+      extra?: Partial<Extra>;
+      stats?: Partial<Stats>;
+    };
+    return {
+      extra: readExtra(raw.extra ?? {}),
+      stats: raw.stats ? readStats(raw.stats) : undefined,
+    };
+  }
   const response = await fetch(COMPARE_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

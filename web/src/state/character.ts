@@ -1,4 +1,5 @@
 import { persistentAtom } from ".";
+import { WEB_MODE, webData } from "../proto/web-mode";
 import { atom } from "jotai";
 import { unwrap } from "jotai/utils";
 
@@ -52,8 +53,14 @@ export async function fetchCharacterLog(
  */
 let passiveIds: Promise<Record<string, number> | null> | null = null;
 function fetchPassiveIds() {
-  passiveIds ??= fetch("/api/data/repoe-passives")
-    .then((response) => (response.ok ? response.json() : null))
+  // lioneye.dev (step 1 prototype): RePoE from the browser.
+  passiveIds ??= (
+    WEB_MODE
+      ? (webData("repoe-passives") as Promise<Record<string, number>>)
+      : fetch("/api/data/repoe-passives").then((response) =>
+          response.ok ? response.json() : null,
+        )
+  )
     .catch(() => null)
     .then((ids: Record<string, number> | null) => {
       if (ids === null) setTimeout(() => (passiveIds = null), 5 * 60 * 1000);

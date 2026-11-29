@@ -48,7 +48,8 @@ export class PobEngine {
 		this.worker = undefined;
 	}
 
-	private call(fn: string, args: unknown[]): Promise<Answer> {
+	/** A bridge function by name (host_stats, host_compare) with its arguments. */
+	call(fn: string, args: unknown[]): Promise<Answer> {
 		clearTimeout(this.idle);
 		const worker = this.start();
 		const id = this.nextId++;

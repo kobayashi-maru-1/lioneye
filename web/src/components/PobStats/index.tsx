@@ -19,6 +19,7 @@ import {
 import { type MainSkillPick, mainSkillPickAtom } from "../../state/main-skill";
 import { buildIdSelector, pobAtom } from "../../state/pob";
 import { pobCodeToXml } from "../../state/pob/process";
+import { WEB_MODE, workerStats } from "../../proto/web-mode";
 import { stripPob } from "../PobText";
 import { type SetPick, useFollowAct } from "../SetPager";
 import { persistentAtom } from "../../state";
@@ -752,6 +753,12 @@ async function fetchStats(
   pick: MainSkillPick | null,
   signal: AbortSignal,
 ): Promise<Stats> {
+  // lioneye.dev (step 1 prototype): the PoB worker in this page.
+  if (WEB_MODE) {
+    return readStats(
+      (await workerStats(xml, loadout, pick, signal)) as Partial<Stats>,
+    );
+  }
   const response = await fetch(STATS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
