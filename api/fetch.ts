@@ -3,8 +3,9 @@
 //   GET /api/fetch?url=<https URL>   with   Authorization: Bearer <Supabase access token>
 // - Members only: the token goes to Supabase's is_member(), which also checks the token.
 // - Only the hosts and paths in ALLOWED; each redirect is checked the same way (3 at most).
-// - poe.ninja's event streams stay open, so only their first event is returned.
 // - Answers up to 4 MB (Vercel's limit is 4.5 MB). Never GGG's sites.
+// - No poe.ninja characters: their builds are behind bot protection, so each player's exe
+//   imports from pathofexile.com instead (plans/web-app.md section 1).
 // The answer carries the site's status and content type, plus x-lioneye-hops (redirects
 // followed) and x-lioneye-ms (time spent on the site). x-lioneye-from says whose answer it
 // is: "site" (passed through, a Cloudflare challenge included) or "function" (its own refusal).
@@ -17,13 +18,9 @@ const MAX_BYTES = 4 * 1024 * 1024;
 const TIMEOUT_MS = 9_000;
 const MAX_HOPS = 3;
 
-// Account "Name-1234", league address part, character name: as log-api/src/ninja-character.rs.
-const ACCOUNT = "[A-Za-z0-9_]+-\\d+";
-const LEAGUE = "[a-z0-9-]+";
-const NAME = "[A-Za-z0-9_]+";
 const ID = "[A-Za-z0-9_-]{2,64}";
 
-type Rule = { hosts: string[]; path: RegExp; query?: string[]; stream?: boolean };
+type Rule = { hosts: string[]; path: RegExp; query?: string[] };
 
 const ALLOWED: Rule[] = [
 	// Build links, in the raw forms the guide's importer asks for (BuildImportForm).
@@ -33,18 +30,6 @@ const ALLOWED: Rule[] = [
 	{ hosts: ["maxroll.gg"], path: new RegExp(`^/poe/api/pob/${ID}$`) },
 	{ hosts: ["poedb.tw"], path: new RegExp(`^/pob/${ID}/raw$`) },
 	{ hosts: ["rentry.co", "rentry.org"], path: new RegExp(`^/${ID}/raw$`) },
-	// poe.ninja characters: an account's list and its version, a character's version and data.
-	{ hosts: ["poe.ninja"], path: new RegExp(`^/poe1/api/events/characters/${ACCOUNT}$`), stream: true },
-	{ hosts: ["poe.ninja"], path: new RegExp(`^/poe1/api/profile/characters/${ACCOUNT}/\\d+$`) },
-	{
-		hosts: ["poe.ninja"],
-		path: new RegExp(`^/poe1/api/events/character/${ACCOUNT}/${LEAGUE}/${NAME}$`),
-		stream: true,
-	},
-	{
-		hosts: ["poe.ninja"],
-		path: new RegExp(`^/poe1/api/profile/characters/${ACCOUNT}/${LEAGUE}/${NAME}/model/\\d+$`),
-	},
 	// poe.ninja's unique item lists (their art), as log-api/src/web_data.rs reads them.
 	{
 		hosts: ["poe.ninja"],
@@ -91,14 +76,12 @@ async function isMember(token: string): Promise<boolean | "bad token"> {
 	return (await response.json()) === true;
 }
 
-// Up to MAX_BYTES of a body; null when it's longer. A stream stops after its first event.
-async function readBody(response: Response, stream: boolean): Promise<ArrayBuffer | null> {
+// Up to MAX_BYTES of a body; null when it's longer.
+async function readBody(response: Response): Promise<ArrayBuffer | null> {
 	const reader = response.body?.getReader();
 	if (!reader) return new ArrayBuffer(0);
 	const chunks: Uint8Array[] = [];
 	let size = 0;
-	const decoder = new TextDecoder();
-	let text = "";
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
@@ -106,16 +89,6 @@ async function readBody(response: Response, stream: boolean): Promise<ArrayBuffe
 			chunks.push(value);
 			size += value.length;
 			if (size > MAX_BYTES) return null;
-			if (stream) {
-				text += decoder.decode(value, { stream: true });
-				// The first finished block with a "data:" line (comments and retry lines skipped).
-				const blocks = text.split(/\r?\n\r?\n/);
-				blocks.pop(); // not finished yet
-				const event = blocks.find((block) => /^data:/m.test(block));
-				if (event !== undefined) {
-					return new TextEncoder().encode(`${event}\n`).buffer as ArrayBuffer;
-				}
-			}
 		}
 	} finally {
 		await reader.cancel().catch(() => undefined);
@@ -172,8 +145,7 @@ async function handle(request: Request): Promise<Response> {
 	} catch {
 		return answer(400, "Not a link");
 	}
-	let allowed = rule(url);
-	if (!allowed) return answer(403, "Site not allowed");
+	if (!rule(url)) return answer(403, "Site not allowed");
 
 	const started = Date.now();
 	// One deadline for the whole request, redirects included.
@@ -183,20 +155,18 @@ async function handle(request: Request): Promise<Response> {
 		for (;;) {
 			const response = await fetch(url, {
 				redirect: "manual",
-				headers: { "user-agent": USER_AGENT, accept: allowed.stream ? "text/event-stream" : "*/*" },
+				headers: { "user-agent": USER_AGENT, accept: "*/*" },
 				signal,
 			});
 			if (response.status >= 300 && response.status < 400 && response.headers.get("location")) {
 				await response.body?.cancel().catch(() => undefined);
 				const next = new URL(response.headers.get("location")!, url);
-				const nextRule = rule(next);
-				if (!nextRule) return answer(403, `Redirect not allowed (${next.hostname})`);
+				if (!rule(next)) return answer(403, `Redirect not allowed (${next.hostname})`);
 				if (++hops > MAX_HOPS) return answer(508, "Too many redirects");
 				url = next;
-				allowed = nextRule;
 				continue;
 			}
-			const body = await readBody(response, allowed.stream === true);
+			const body = await readBody(response);
 			if (body === null) return answer(413, "Over 4 MB");
 			// These statuses can't carry a body.
 			const empty = [204, 205, 304].includes(response.status);

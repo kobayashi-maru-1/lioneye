@@ -30,8 +30,8 @@
 <body>
 <h1>Vercel fetch</h1>
 <p id="who">Checking sign-in</p>
-<label for="account">PoE account</label>
-<input id="account" placeholder="Name#1234" autocomplete="off">
+<label for="league">League</label>
+<input id="league" value="Standard" autocomplete="off">
 <label for="links">Build links</label>
 <textarea id="links" placeholder="One link per line"></textarea>
 <div class="bar">
@@ -107,10 +107,6 @@
 
   // What a site answered instead (a Cloudflare challenge shows up here).
   const peek = (r) => `${r.type}: ${r.text.replace(/\s+/g, " ").slice(0, 120)}`;
-  const version = (text) => {
-    const line = text.split(/\r?\n/).find((l) => l.startsWith("data:"));
-    try { return JSON.parse(line.slice(5)).version; } catch { return undefined; }
-  };
 
   async function refused(check, url, token = true, want = 403) {
     const r = await through(url, token);
@@ -150,44 +146,15 @@
       await refused("Extra query", "https://poe.ninja/pob/raw/abc123?x=1");
       await refused("Plain http", "http://poe.ninja/pob/raw/abc123");
 
-      const account = $("account").value.trim().replace("#", "-");
-      if (account) {
-        const base = "https://poe.ninja/poe1/api";
-        let r = await through(`${base}/events/characters/${account}`);
-        const listVersion = r.status === 200 ? version(r.text) : undefined;
-        show("Account version", listVersion !== undefined, r, listVersion !== undefined ? `version ${listVersion}` : peek(r));
+      // poe.ninja characters aren't fetched here any more (each player's exe imports them).
+      await refused("poe.ninja characters", "https://poe.ninja/poe1/api/profile/characters/Name-1234/1");
 
-        let list;
-        if (listVersion !== undefined) {
-          r = await through(`${base}/profile/characters/${account}/${listVersion}`);
-          try { list = JSON.parse(r.text); } catch { list = undefined; }
-          const current = Array.isArray(list) ? list.find((c) => c.isCurrent) ?? list[0] : undefined;
-          show("Character list", Array.isArray(list), r,
-            Array.isArray(list) ? `${list.length} characters; current ${current?.name ?? "none"} (${current?.league ?? "?"})` : peek(r));
-          list = current;
-        }
-
-        if (list) {
-          r = await through(`${base}/events/character/${account}/${list.leagueUrl}/${list.name}`);
-          const charVersion = r.status === 200 ? version(r.text) : undefined;
-          show("Character version", charVersion !== undefined, r, charVersion !== undefined ? `version ${charVersion}` : peek(r));
-          if (charVersion !== undefined) {
-            r = await through(`${base}/profile/characters/${account}/${list.leagueUrl}/${list.name}/model/${charVersion}`);
-            let model;
-            try { model = JSON.parse(r.text); } catch { model = undefined; }
-            const code = model?.pathOfBuildingExport;
-            show("Character build", typeof code === "string" && code.length > 0, r,
-              code ? `level ${model.level ?? "?"} ${model.class ?? ""}; PoB code ${(code.length / 1024).toFixed(1)} KB` : peek(r));
-          }
-          r = await through(`${base}/economy/stash/current/item/overview?league=${encodeURIComponent(list.league)}&type=UniqueArmour`);
-          let art;
-          try { art = JSON.parse(r.text); } catch { art = undefined; }
-          show("Unique art list", Array.isArray(art?.lines), r,
-            Array.isArray(art?.lines) ? `${art.lines.length} unique armours (${list.league})` : peek(r));
-        }
-      } else {
-        show("poe.ninja characters", false, null, "No account entered");
-      }
+      const league = $("league").value.trim() || "Standard";
+      const r = await through(`https://poe.ninja/poe1/api/economy/stash/current/item/overview?league=${encodeURIComponent(league)}&type=UniqueArmour`);
+      let art;
+      try { art = JSON.parse(r.text); } catch { art = undefined; }
+      show("Unique art list", Array.isArray(art?.lines), r,
+        Array.isArray(art?.lines) ? `${art.lines.length} unique armours (${league})` : peek(r));
 
       for (const link of $("links").value.split(/\r?\n/).filter((l) => l.trim())) {
         let url;
