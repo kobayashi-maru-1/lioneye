@@ -118,7 +118,8 @@ try {
 
   # PoB's LuaJIT also takes a safe-navigation call, "(x)?.:lower()" (PoB 2.69.0,
   # Classes/CompareBuySimilar.lua); the exe's LuaJIT doesn't. The value is always a string
-  # there, so a plain call is the same. pob-runtime/fetch-pob.sh makes the same fix.
+  # there, so a plain call is the same. pob-runtime/fetch-pob.sh makes the same fix, as
+  # pob.codes does.
   $buySimilar = Join-Path $stage 'Classes\CompareBuySimilar.lua'
   if (Test-Path $buySimilar) {
     $text = [IO.File]::ReadAllText($buySimilar)

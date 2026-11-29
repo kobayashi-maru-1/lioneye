@@ -3,17 +3,18 @@ import type { Stats } from "../components/PobStats";
 import { atom } from "jotai";
 
 /**
- * Your live character from poe.ninja (log-api/src/ninja-character.rs): the PoB code its
- * character page shows, for Compare, the Live view and Build health. Kept in sync by LiveCharacterSync.
+ * Your live character, found on poe.ninja and imported from pathofexile.com as PoB's own
+ * import does (log-api/src/ggg-character.rs, then PoB): its PoB code, for Compare, the Live
+ * view and Build health. Kept in sync by LiveCharacterSync.
  */
 export interface LiveCharacter {
-  /** poe.ninja's data version: changes each time poe.ninja re-reads the character. */
+  /** poe.ninja's data version (0: poe.ninja didn't say): a change means read it again. */
   version: number;
   name: string;
   class: string;
   level: number;
   code: string;
-  /** When poe.ninja last saw it change (UTC, ISO 8601). */
+  /** When poe.ninja last saw it change (UTC, ISO 8601); none since the import. */
   updated: string | null;
 }
 
@@ -95,10 +96,10 @@ export const healthSourceAtom = persistentAtom<"live" | "plan">(
   0,
 );
 
-async function ask<T>(path: string, link: string): Promise<T> {
+async function ask<T>(path: string, link: string, extra = ""): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${path}?link=${encodeURIComponent(link)}`);
+    response = await fetch(`${path}?link=${encodeURIComponent(link)}${extra}`);
   } catch {
     throw new Error("Lioneye not reached. Retry.");
   }
@@ -168,7 +169,15 @@ export async function fetchLiveVersion(link: string) {
   return (await ask<{ version: number }>("/api/ninja/version", link)).version;
 }
 
-/** The character as poe.ninja has it now. */
-export function fetchLiveCharacter(link: string) {
-  return ask<LiveCharacter>("/api/ninja/character", link);
+/**
+ * The character as pathofexile.com has it now, made into a build by PoB.
+ * `background`: nobody asked (a level-up, a change on poe.ninja); the exe keeps room under
+ * pathofexile.com's limits for Refresh.
+ */
+export function fetchLiveCharacter(link: string, background = false) {
+  return ask<LiveCharacter>(
+    "/api/ninja/character",
+    link,
+    background ? "&background=true" : "",
+  );
 }

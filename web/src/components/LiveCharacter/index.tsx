@@ -3,20 +3,15 @@ import {
   type ListedCharacter,
   type LiveCharacter,
   characterLink,
-  askNinjaRefresh,
   fetchLiveCharacter,
   fetchLiveCharacters,
   fetchLiveVersion,
-  fetchNinjaSignedIn,
   liveAccountAtom,
   liveCharacterAtom,
   liveLinkAtom,
   liveRefreshAtom,
   liveStatsAtom,
   liveStatusAtom,
-  ninjaSignInUsedAtom,
-  ninjaSignedInAtom,
-  openNinjaSignIn,
 } from "../../state/live-character";
 import { liveViewAtom } from "../../state/live-view";
 import { pobCodeToXml } from "../../state/pob/process";
@@ -32,24 +27,32 @@ import { useEffect, useRef, useState } from "react";
 /** How often poe.ninja is asked whether the character changed. */
 const CHECK_EVERY = 3 * 60 * 1000;
 /**
- * After asking poe.ninja to re-read the character (a level-up, Refresh), when to check
- * for the new data; poe.ninja reads it from the game in its own time.
+ * Level-ups read the character again at most this often (each read is three
+ * pathofexile.com pages, log-api/src/ggg-character.rs); one inside the gap waits for it.
  */
-const AFTER_ASKING = [20 * 1000, 60 * 1000, 4 * 60 * 1000];
+const LEVEL_UP_GAP = 5 * 60 * 1000;
+/** A change on poe.ninja reads the character only this long after the last read. */
+const CHANGE_GAP = 10 * 60 * 1000;
 
 /**
- * Keeps your live character current: reads it when the link is set or Refresh is
- * pressed, checks poe.ninja's version every few minutes (reading it again only when it
- * changed), and has PoB calculate it when its code changes. Signed in to poe.ninja (its
- * window, Settings → Build), a level-up or Refresh first asks poe.ninja to re-read the
- * character, then checks for it a few times. Mounted with the app. Renders nothing.
+ * Keeps your live character current: reads it (from pathofexile.com, as PoB's import
+ * does) when the link is set, Refresh is pressed or you level up, checks poe.ninja's
+ * version every few minutes (reading it again only when it changed), and has PoB
+ * calculate it when its code changes. Mounted with the app. Renders nothing.
  */
 export function LiveCharacterSync() {
   const link = useAtomValue(liveLinkAtom);
   const [live, setLive] = useAtom(liveCharacterAtom);
   const setStatus = useSetAtom(liveStatusAtom);
   const refresh = useAtomValue(liveRefreshAtom);
-  const level = useAtomValue(characterLogAtom)?.level ?? null;
+  const log = useAtomValue(characterLogAtom);
+  // Level-ups of the followed character only (not an alt the log is following).
+  const level =
+    log !== null &&
+    live !== null &&
+    log.name.toLowerCase() === live.name.toLowerCase()
+      ? log.level
+      : null;
   const setStats = useSetAtom(liveStatsAtom);
   const setLiveView = useSetAtom(liveViewAtom);
 
@@ -69,26 +72,48 @@ export function LiveCharacterSync() {
   const linkNow = useRef(link);
   linkNow.current = link;
 
-  const read = async (target: string, onlyIfChanged: boolean) => {
+  // When the character was last read in full (level-ups wait LEVEL_UP_GAP after it).
+  const lastRead = useRef(0);
+
+  /**
+   * `quiet`: a background read (a level-up, a change on poe.ninja): a failure leaves the
+   * last character and no error, and the exe keeps room under pathofexile.com's limits
+   * for Refresh.
+   */
+  const read = async (
+    target: string,
+    onlyIfChanged: boolean,
+    quiet = onlyIfChanged,
+  ) => {
     if (target !== linkNow.current) return;
-    if (onlyIfChanged && reading.current) return;
+    if (quiet && reading.current) return;
     const id = ++latest.current;
     if (!onlyIfChanged) reading.current = true;
     try {
       if (onlyIfChanged) {
         const now = await fetchLiveVersion(target);
         if (id !== latest.current || now === version.current) return;
+        // Read recently (a level-up, Refresh): poe.ninja just caught up with that.
+        if (Date.now() - lastRead.current < CHANGE_GAP) return;
+        // A full read now: a level-up read waits for it rather than running alongside.
+        reading.current = true;
       }
+      lastRead.current = Date.now();
       setStatus({ kind: "loading" });
-      const character = await fetchLiveCharacter(target);
+      const character = await fetchLiveCharacter(target, quiet);
       if (id !== latest.current || target !== linkNow.current) return;
-      setLive(character);
+      // poe.ninja didn't say (0): keep the version known, so the next check isn't a change.
+      setLive(
+        character.version === 0 && version.current !== null
+          ? { ...character, version: version.current }
+          : character,
+      );
       setStatus({ kind: "idle" });
     } catch (error) {
       if (id !== latest.current) return;
-      // A background check that fails stays quiet; the last character stays.
+      // A background read that fails stays quiet; the last character stays.
       setStatus(
-        onlyIfChanged
+        quiet
           ? { kind: "idle" }
           : {
               kind: "error",
@@ -131,66 +156,25 @@ export function LiveCharacterSync() {
     return () => window.clearInterval(timer);
   }, [link]);
 
-  // Signed in to poe.ninja in its window? Only once you've used Sign in (the window, a
-  // hidden browser, isn't started for anyone who never does). Asked on start, and when the
-  // guide gets focus again while not signed in (after you sign in there), at most every
-  // 20 seconds.
-  const [signedIn, setSignedIn] = useAtom(ninjaSignedInAtom);
-  const signInUsed = useAtomValue(ninjaSignInUsedAtom);
-  const signedInNow = useRef(signedIn);
-  signedInNow.current = signedIn;
-  useEffect(() => {
-    if (link === null || !signInUsed) return;
-    let live = true;
-    let last = 0;
-    const check = () => {
-      if (Date.now() - last < 20_000) return;
-      last = Date.now();
-      fetchNinjaSignedIn().then((answer) => live && setSignedIn(answer));
-    };
-    const onFocus = () => {
-      if (signedInNow.current !== true) check();
-    };
-    check();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      live = false;
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [link, signInUsed]);
-
-  /** Signed in: has poe.ninja re-read the character, then checks a few times. */
-  const askAndCheck = (target: string) => {
-    if (signedInNow.current) {
-      askNinjaRefresh(target).then((result) => {
-        if (result === "signed-out") setSignedIn(false);
-      });
-    }
-    return AFTER_ASKING.map((delay) =>
-      window.setTimeout(() => read(target, true), delay),
-    );
-  };
-
-  // After a level-up.
+  // After a level-up: read it again, at most every LEVEL_UP_GAP; a level-up inside the
+  // gap waits for its end, so the last of a quick run of level-ups is still read.
   const lastLevel = useRef(level);
+  const levelTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
     const before = lastLevel.current;
     lastLevel.current = level;
     if (link === null || level === null || before === null || level <= before)
       return;
-    const timers = askAndCheck(link);
-    return () => timers.forEach((timer) => window.clearTimeout(timer));
+    // Checks the gap again when it fires: a Refresh in the meantime moves it.
+    const readWhenDue = () => {
+      const wait = lastRead.current + LEVEL_UP_GAP - Date.now();
+      if (wait > 0) levelTimer.current = window.setTimeout(readWhenDue, wait);
+      else read(link, false, true);
+    };
+    window.clearTimeout(levelTimer.current);
+    readWhenDue();
   }, [level, link]);
-
-  // After Refresh (not on start): it reads at once (above), and asks poe.ninja too.
-  const askedFor = useRef(refresh);
-  useEffect(() => {
-    if (askedFor.current === refresh) return;
-    askedFor.current = refresh;
-    if (link === null) return;
-    const timers = askAndCheck(link);
-    return () => timers.forEach((timer) => window.clearTimeout(timer));
-  }, [refresh]);
+  useEffect(() => () => window.clearTimeout(levelTimer.current), []);
 
   // PoB's numbers, whenever the code changes (once the session's first read settled).
   const code = live?.code ?? null;
@@ -394,51 +378,6 @@ export function LiveCharacterForm() {
           )}
         </SettingRow>
       )}
-      {link !== null && <NinjaSignIn />}
     </>
-  );
-}
-
-/**
- * Settings → Build → Character → poe.ninja: signed in to poe.ninja in Lioneye's poe.ninja window, or
- * Sign in (opens it). Signed in, a level-up and Refresh ask poe.ninja to re-read your
- * character, instead of waiting for its own schedule.
- */
-function NinjaSignIn() {
-  const signedIn = useAtomValue(ninjaSignedInAtom);
-  const [used, setUsed] = useAtom(ninjaSignInUsedAtom);
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <SettingRow label="poe.ninja" inline={signedIn === true}>
-      <div className={classNames(styles.line)}>
-        <span>
-          {signedIn === true
-            ? "Signed in"
-            : signedIn === false || !used
-              ? "Not signed in"
-              : "Not checked"}
-        </span>
-        {signedIn !== true && (
-          <button
-            className={classNames(formStyles.formButton)}
-            onClick={async () => {
-              setUsed(true);
-              setError(
-                (await openNinjaSignIn())
-                  ? null
-                  : "Sign-in window unavailable. Install WebView2 and restart.",
-              );
-            }}
-          >
-            Sign in
-          </button>
-        )}
-      </div>
-      {error && (
-        <div className={classNames(styles.note, styles.error)} role="alert">
-          {error}
-        </div>
-      )}
-    </SettingRow>
   );
 }

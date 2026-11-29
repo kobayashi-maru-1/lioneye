@@ -120,24 +120,24 @@ check it (**Build health**).
 - **PoE account**: your account name (`Name#1234`), then **Load**. It lists the characters
   your poe.ninja profile shows (name, level, class, league), and the account is kept once
   they load. Emptied, the button reads **Clear** and forgets the account and the live
-  character. Connect your account on poe.ninja and keep the profile public: reading it
-  needs no sign-in.
-- **Live character**: pick one (**None** stops following). The guide reads the PoB code
-  poe.ninja's character page shows ("Import code for Path of Building"), then the bundled
-  PoB calculates it. Under it: the character's name, level and class, or why it wasn't read.
-- It stays current by itself: every 3 minutes the exe asks poe.ninja whether the
-  character changed and reads it only if so. **Refresh** reads it now. poe.ninja re-reads a
-  character from the game on its own schedule, which can be an hour or more apart. The
-  header's Live row has the same Refresh (⟳).
-- **poe.ninja: Sign in** opens Lioneye's own poe.ninja window on its account page; sign in
-  there with poe.ninja's own Path of Exile sign-in, then close it (closing only hides it;
-  the login is kept in `%LOCALAPPDATA%\exile-leveling\ninja-webview2`). Signed in, a
-  level-up and **Refresh** ask poe.ninja to re-read the character now (its profile page's
-  own refresh), then check for the new data 20 seconds, 1 minute and 4 minutes later.
-  The row reads **Signed in**, **Not signed in** or **Not checked**. It's checked once
-  you've used **Sign in** (until then the poe.ninja window isn't started): when the guide
-  opens, and when the guide gets focus while you're not signed in (at most every 20
-  seconds).
+  character. Connect your account on poe.ninja and keep your pathofexile.com profile's
+  Characters tab public: reading it needs no sign-in.
+- **Live character**: pick one (**None** stops following). The exe reads the character
+  from pathofexile.com's character pages the way Path of Building's "Import from website"
+  does (the account's character list, then the character's items and passive tree,
+  `log-api/src/ggg-character.rs`), the bundled PoB's own import code makes the build
+  (over the last one read, so its main skill and Config stay), then PoB calculates it.
+  Under it: the character's name, level and class, or why it wasn't read. Since 2026-11
+  poe.ninja no longer hands out a character's PoB code, so poe.ninja only lists your
+  characters and says when one changed.
+- It stays current by itself: after a level-up of that character (at most every 5
+  minutes; one inside the gap waits for it), and when poe.ninja's 3-minute check sees a
+  change (at most every 10 minutes). **Refresh** reads it now. The header's Live row has
+  the same Refresh (⟳).
+- **Limits:** these pages aren't a published API. The exe keeps to half of GGG's per-IP
+  limit for them (7 a minute, 45 per 30 minutes, 90 per 2 hours; desktop PoB on the same
+  PC shares it), keeps room for **Refresh** when level-ups have been busy, and waits out
+  GGG's Retry-After when told to slow down.
 - **Loadout → Live character** (the first entry once one is set) shows it in the guide:
   the left column's stats, the header's numbers, **Items**, **Skills**, **Tree**, **Trade
   List** and **Config**. Its name and level show under the dropdown, and PoB's own main
@@ -147,8 +147,8 @@ check it (**Build health**).
   stay on the plan. Picking a loadout goes back to the plan (so does reopening the guide,
   or clearing the live character).
 
-poe.ninja's addresses for this are the ones its own pages use, not a published API, so a
-change on poe.ninja's side can break it until Lioneye is updated. The bundled PoB holds one
+poe.ninja's and pathofexile.com's addresses for this are the ones their own pages use, not
+a published API, so a change on either side can break it until Lioneye is updated. The bundled PoB holds one
 build at a time, so after the live character is calculated, the guide's next loadout
 change takes a few seconds longer (as after a Compare).
 
@@ -187,7 +187,7 @@ settings; otherwise it leaves it alone and says so.
     and **Game** (**Game log**, **Browser**; with the exe).
   - **Build**: **Build** (the code box; Load: **Import code**, **Open file**; Loaded:
     **Edit PoB**, **Copy code**, **Clear build**; **Editor**; see [Your build](#your-build)),
-    **Character** (**PoE account**, **Live character**, **poe.ninja**) and **Search**
+    **Character** (**PoE account**, **Live character**) and **Search**
     (your search strings, with a link to poe.re).
   - **Route**: **Route** (class, bandits, **League start**, **Library**, **Gems only**,
     **All hints**, **Edit route**, **Export**), **Gems** (the gem list, scrolling inside its
@@ -210,11 +210,10 @@ settings; otherwise it leaves it alone and says so.
   open **Save to PoB?** closes by itself if the build changes or gets saved meanwhile. The
   import icon after it (**Load code**) opens **Load build**: paste a PoB code or build link
   and **Import**, as Settings' **Import code** does, without leaving the guide. **Plan**: the shown loadout as PoB calculates it, with PoB's level. **Live**: your
-  character, with your level from the game log (it's never behind poe.ninja's) and the
-  numbers from poe.ninja's copy; without a live character, just the log's level. Live's
-  ⟳ (once a live character is set) does what **Refresh** in Settings does, and opens the
-  poe.ninja sign-in first while you're not signed in. It turns amber while poe.ninja's
-  copy is from a lower level than the log's. The **Loadout** dropdown heads the left
+  character, with your level from the game log (it's never behind the last read) and the
+  numbers from the last read; without a live character, just the log's level. Live's
+  ⟳ (once a live character is set) does what **Refresh** in Settings does. It turns amber
+  while the last read is from a lower level than the log's. The **Loadout** dropdown heads the left
   column, above **Stats**. The loadout follows your level when PoB titles name levels
   (`Lvl 30`, `Level 12-28`), else your act (`Act 2`, `Act 4-6 - 50 pts`). Once your level
   is more than 10 past the usual level for the end of the act the campaign marker is in
@@ -344,7 +343,7 @@ yourself in Build 1 and the guide or character you're chasing in Build 2.
   poe.ninja, pastebin or maxroll link; **Change** pastes another). A build with more than
   one loadout gets a loadout dropdown. ⇄ swaps the sides. **Refresh** reads a live or
   account character again. An account's character is read when it's picked and on Refresh
-  only, and is as new as poe.ninja's last read of it. The first side carried over the old
+  only, from pathofexile.com as the live character is (its Characters tab must be public). The first side carried over the old
   Compare's pasted code.
 - **Setup**: Build 1 is calculated on Build 2's PoB setup, so the difference is the builds,
   not how each PoB file is set up (**Config: Build 2**). In order, each kept on top of the

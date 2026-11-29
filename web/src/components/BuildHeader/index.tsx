@@ -5,9 +5,6 @@ import {
   liveRefreshAtom,
   liveStatsAtom,
   liveStatusAtom,
-  ninjaSignInUsedAtom,
-  ninjaSignedInAtom,
-  openNinjaSignIn,
 } from "../../state/live-character";
 import { pobAtom } from "../../state/pob";
 import { CompareButton } from "../Compare";
@@ -18,7 +15,7 @@ import { type Headline, usePobStats } from "../PobStats";
 import { BuildTitle, HeadlineNumbers, Stat } from "./headline";
 import styles from "./styles.module.css";
 import classNames from "classnames";
-import { useAtom, useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue, useSetAtom } from "jotai";
 import { useRef } from "react";
 import {
   FaDesktop,
@@ -160,7 +157,7 @@ function LiveRow() {
       : sameCharacter
         ? Math.max(logLevel.level, live.level)
         : live.level;
-  // poe.ninja's copy is from before your latest level-up.
+  // The last read is from before your latest level-up.
   const behind = sameCharacter && logLevel.level > live.level;
   const answer =
     live !== null && liveStats?.code === live.code ? liveStats : null;
@@ -194,9 +191,8 @@ function LiveRow() {
 }
 
 /**
- * Has poe.ninja re-read your character, then reads it into the app (Settings → Build's
- * Refresh). Not signed in to poe.ninja: opens its sign-in window too, since only signed
- * in can Lioneye ask for a fresh read. Amber while poe.ninja's copy is behind your level.
+ * Reads your character again now, from pathofexile.com (Settings → Build's Refresh).
+ * Amber while the last read is behind your level.
  */
 function RefreshButton({
   behind,
@@ -205,17 +201,8 @@ function RefreshButton({
   behind: number | null;
   reading: boolean;
 }) {
-  const signedIn = useAtomValue(ninjaSignedInAtom);
-  const [used, setUsed] = useAtom(ninjaSignInUsedAtom);
   const setRefresh = useSetAtom(liveRefreshAtom);
-  // Signed out, or never signed in. Not "couldn't tell" (null) once you have: the check
-  // may not have answered yet, and you're likely signed in.
-  const signIn = signedIn === false || (signedIn === null && !used);
-  const label = signIn
-    ? "Sign in to poe.ninja"
-    : behind !== null
-      ? `Refresh: poe.ninja at Lvl ${behind}`
-      : "Refresh";
+  const label = behind !== null ? `Refresh (last read Lvl ${behind})` : "Refresh";
   return (
     <button
       className={classNames(styles.tool, styles.refresh, {
@@ -224,16 +211,7 @@ function RefreshButton({
       title={label}
       aria-label={label}
       disabled={reading}
-      onClick={async () => {
-        setRefresh((n) => n + 1);
-        if (signIn) {
-          setUsed(true);
-          if (!(await openNinjaSignIn()))
-            toast.error(
-              "Sign-in window unavailable. Install WebView2 and restart.",
-            );
-        }
-      }}
+      onClick={() => setRefresh((n) => n + 1)}
     >
       <FaSyncAlt
         aria-hidden
