@@ -757,6 +757,10 @@ async fn web_data(
 struct NinjaQuery {
     /// The character's poe.ninja page.
     link: String,
+    /// A read nobody asked for (a level-up, a change on poe.ninja): it leaves room for
+    /// Refresh under pathofexile.com's limits (ggg-character.rs).
+    #[serde(default)]
+    background: bool,
 }
 
 /// Your live character's data version on poe.ninja (ninja-character.rs): the guide checks
@@ -785,11 +789,13 @@ async fn ninja_character(
     let Some(character) = crate::ninja_character::parse_link(&query.link) else {
         return (StatusCode::BAD_REQUEST, "Character link invalid. Pick again").into_response();
     };
-    let key = format!("{}/{}", character.account, character.name);
+    let key = format!("{}/{}", character.account, character.name).to_ascii_lowercase();
+    let background = query.background;
     let read = tokio::task::spawn_blocking(move || {
         // The change check only: 0 when poe.ninja can't say.
         let version = crate::ninja_character::version(&character).unwrap_or(0);
-        crate::ggg_character::fetch(&character.account, &character.name).map(|fetched| (version, fetched))
+        crate::ggg_character::fetch(&character.account, &character.name, background)
+            .map(|fetched| (version, fetched))
     })
     .await;
     let (version, fetched) = match read {
@@ -803,9 +809,12 @@ async fn ninja_character(
         items: fetched.items,
         passives: fetched.passives,
     };
-    let xml = match state.pob.import(imported, old_xml).await {
-        Ok(xml) => xml,
-        Err(msg) => return (StatusCode::BAD_GATEWAY, format!("PoB didn't import it: {msg}")).into_response(),
+    // As long as Compare's longest wait: PoB loading, the build and a timeless jewel download.
+    let xml = match tokio::time::timeout(Duration::from_secs(180), state.pob.import(imported, old_xml)).await {
+        Ok(Ok(xml)) => xml,
+        // The guide adds the closing period.
+        Ok(Err(msg)) => return (StatusCode::BAD_GATEWAY, msg.trim_end_matches('.').to_string()).into_response(),
+        Err(_) => return (StatusCode::GATEWAY_TIMEOUT, "PoB took too long. Retry").into_response(),
     };
     let code = crate::ggg_character::pob_code(&xml);
     if let Ok(mut builds) = imported_builds().lock() {

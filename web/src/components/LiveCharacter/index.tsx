@@ -30,7 +30,9 @@ const CHECK_EVERY = 3 * 60 * 1000;
  * Level-ups read the character again at most this often (each read is three
  * pathofexile.com pages, log-api/src/ggg-character.rs); one inside the gap waits for it.
  */
-const LEVEL_UP_GAP = 3 * 60 * 1000;
+const LEVEL_UP_GAP = 5 * 60 * 1000;
+/** A change on poe.ninja reads the character only this long after the last read. */
+const CHANGE_GAP = 10 * 60 * 1000;
 
 /**
  * Keeps your live character current: reads it (from pathofexile.com, as PoB's import
@@ -43,7 +45,14 @@ export function LiveCharacterSync() {
   const [live, setLive] = useAtom(liveCharacterAtom);
   const setStatus = useSetAtom(liveStatusAtom);
   const refresh = useAtomValue(liveRefreshAtom);
-  const level = useAtomValue(characterLogAtom)?.level ?? null;
+  const log = useAtomValue(characterLogAtom);
+  // Level-ups of the followed character only (not an alt the log is following).
+  const level =
+    log !== null &&
+    live !== null &&
+    log.name.toLowerCase() === live.name.toLowerCase()
+      ? log.level
+      : null;
   const setStats = useSetAtom(liveStatsAtom);
   const setLiveView = useSetAtom(liveViewAtom);
 
@@ -66,7 +75,11 @@ export function LiveCharacterSync() {
   // When the character was last read in full (level-ups wait LEVEL_UP_GAP after it).
   const lastRead = useRef(0);
 
-  /** `quiet`: a background read; a failure leaves the last character and no error. */
+  /**
+   * `quiet`: a background read (a level-up, a change on poe.ninja): a failure leaves the
+   * last character and no error, and the exe keeps room under pathofexile.com's limits
+   * for Refresh.
+   */
   const read = async (
     target: string,
     onlyIfChanged: boolean,
@@ -80,12 +93,21 @@ export function LiveCharacterSync() {
       if (onlyIfChanged) {
         const now = await fetchLiveVersion(target);
         if (id !== latest.current || now === version.current) return;
+        // Read recently (a level-up, Refresh): poe.ninja just caught up with that.
+        if (Date.now() - lastRead.current < CHANGE_GAP) return;
+        // A full read now: a level-up read waits for it rather than running alongside.
+        reading.current = true;
       }
       lastRead.current = Date.now();
       setStatus({ kind: "loading" });
-      const character = await fetchLiveCharacter(target);
+      const character = await fetchLiveCharacter(target, quiet);
       if (id !== latest.current || target !== linkNow.current) return;
-      setLive(character);
+      // poe.ninja didn't say (0): keep the version known, so the next check isn't a change.
+      setLive(
+        character.version === 0 && version.current !== null
+          ? { ...character, version: version.current }
+          : character,
+      );
       setStatus({ kind: "idle" });
     } catch (error) {
       if (id !== latest.current) return;
@@ -143,9 +165,14 @@ export function LiveCharacterSync() {
     lastLevel.current = level;
     if (link === null || level === null || before === null || level <= before)
       return;
-    const wait = Math.max(0, lastRead.current + LEVEL_UP_GAP - Date.now());
+    // Checks the gap again when it fires: a Refresh in the meantime moves it.
+    const readWhenDue = () => {
+      const wait = lastRead.current + LEVEL_UP_GAP - Date.now();
+      if (wait > 0) levelTimer.current = window.setTimeout(readWhenDue, wait);
+      else read(link, false, true);
+    };
     window.clearTimeout(levelTimer.current);
-    levelTimer.current = window.setTimeout(() => read(link, false, true), wait);
+    readWhenDue();
   }, [level, link]);
   useEffect(() => () => window.clearTimeout(levelTimer.current), []);
 
