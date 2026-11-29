@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Vercel fetch test</title>
+<title>Fetch test</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -33,7 +33,7 @@
 <label for="account">PoE account</label>
 <input id="account" placeholder="Name#1234" autocomplete="off">
 <label for="links">Build links</label>
-<textarea id="links" placeholder="pobb.in, pastebin, poe.ninja, maxroll, poedb or rentry link, one per line"></textarea>
+<textarea id="links" placeholder="One link per line"></textarea>
 <div class="bar">
   <button id="run" disabled>Run</button>
   <span id="status"></span>
@@ -140,7 +140,15 @@
       await refused("Other site", "https://example.com/");
       await refused("GGG site", "https://www.pathofexile.com/character-window/get-characters");
       await refused("Other poe.ninja path", "https://poe.ninja/poe1/builds");
-      await refused("Other path on build site", "https://pobb.in/abc123");
+      await refused("Build site path", "https://pobb.in/abc123");
+      // Ways around the allowlist: each must be refused by the function itself.
+      await refused("Encoded slash", "https://poe.ninja/pob/raw/a%2Fb");
+      await refused("Dot segments", "https://poe.ninja/pob/raw/../../poe1/builds");
+      await refused("Trailing dot", "https://poe.ninja./pob/raw/abc123");
+      await refused("User in link", "https://user@poe.ninja/pob/raw/abc123");
+      await refused("Other port", "https://poe.ninja:8443/pob/raw/abc123");
+      await refused("Extra query", "https://poe.ninja/pob/raw/abc123?x=1");
+      await refused("Plain http", "http://poe.ninja/pob/raw/abc123");
 
       const account = $("account").value.trim().replace("#", "-");
       if (account) {

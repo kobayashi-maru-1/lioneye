@@ -1,5 +1,6 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { dropWebOnly } from "./vite-web-only.ts";
 
 // The standalone Atlas planner (plans/atlas-planner.md): a static page for GitHub Pages
 // (/lioneye/atlas/), built apart from the exe's guide. Relative paths so it works under any
@@ -11,5 +12,5 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: { input: { atlas: "atlas.html" } },
   },
-  plugins: [react()],
+  plugins: [react(), dropWebOnly()],
 });

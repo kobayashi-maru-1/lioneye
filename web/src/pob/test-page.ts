@@ -58,7 +58,8 @@ function show(row: Row): void {
 				num(row.life),
 				num(row.ehp),
 				`${num(row.heapMb)} MB`,
-				`${row.restarts}/${row.fresh}`,
+				num(row.restarts),
+				num(row.fresh),
 			]
 		: [row.build, `Not calculated: ${row.error}`];
 	for (const text of cells) {
@@ -66,7 +67,7 @@ function show(row: Row): void {
 		td.textContent = text;
 		tr.append(td);
 	}
-	if (!row.ok) tr.lastElementChild!.setAttribute("colspan", "9");
+	if (!row.ok) tr.lastElementChild!.setAttribute("colspan", "10");
 	table.append(tr);
 }
 
@@ -77,8 +78,14 @@ async function timed(run: () => Promise<Answer>): Promise<[Answer, number]> {
 }
 
 async function calculate(build: string, code: string): Promise<Row> {
+	if (!code.trim()) return { build, ok: false, error: "No code" };
 	try {
-		const xml = await decode(code);
+		let xml: string;
+		try {
+			xml = await decode(code);
+		} catch {
+			return { build, ok: false, error: "Not a PoB code" };
+		}
 		const [first, firstMs] = await timed(() => engine.stats(xml));
 		const [, againMs] = await timed(() => engine.stats(xml));
 		const data = JSON.parse(first.json) as { headline?: Headline; loadout?: string; loadouts?: string[] };
@@ -118,6 +125,8 @@ async function busy(work: () => Promise<void>): Promise<void> {
 	for (const button of buttons) button.disabled = true;
 	try {
 		await work();
+	} catch (err) {
+		status.textContent = `Stopped: ${err instanceof Error ? err.message : String(err)}`;
 	} finally {
 		for (const button of buttons) button.disabled = false;
 	}
@@ -158,11 +167,7 @@ document.querySelector("#all")!.addEventListener("click", () => busy(runAll));
 document.querySelector("#agent")!.textContent = navigator.userAgent;
 
 if (new URLSearchParams(location.search).has("auto")) {
-	busy(runAll)
-		.catch((err: unknown) => {
-			status.textContent = `Stopped: ${err instanceof Error ? err.message : String(err)}`;
-		})
-		.finally(() => {
-			document.body.dataset.done = "1";
-		});
+	busy(runAll).finally(() => {
+		document.body.dataset.done = "1";
+	});
 }

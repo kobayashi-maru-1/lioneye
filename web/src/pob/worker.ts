@@ -3,19 +3,26 @@
 // bridge (log-api/src/pob-host.lua, inside PoB's pack). Started by engine.ts; answers one
 // call at a time. Each message is a Call; each answer a Reply.
 //
-// - Timeless jewel files: PoB stops and names the file; the worker downloads it (or takes
-//   it from Cache Storage), restarts PoB and calculates again. A download that fails stores
-//   nothing; only a 404 counts as "doesn't exist" (the normal end of a jewel's parts).
+// - Arguments go to Lua through a file in the in-memory file system: a string passed
+//   through cwrap is copied onto the 1 MB WebAssembly stack, and a build can be bigger.
+// - Timeless jewel files: PoB stops and names the file; the worker gets that jewel's whole
+//   file (X.zip, or every X.zip.partN up to the first 404) from Cache Storage or the
+//   network, restarts PoB once and calculates again. A download that fails stores nothing;
+//   only a 404 counts as "doesn't exist". Other files PoB asks for count as absent, as the
+//   exe's host_fetch answers (log-api/src/pob.rs).
 // - A stopped calculation leaves PoB half-loaded, so PoB restarts (a new Lua state, about
 //   4 s) before the retry; the in-memory files, fetched jewel files included, stay.
-// - WebAssembly memory never shrinks, so past HEAP_LIMIT the whole runtime is dropped
-//   after the call and the next call starts a fresh one.
+// - An exception out of WebAssembly (a trap) leaves the runtime unusable: it is dropped and
+//   the next call starts a fresh one.
+// - WebAssembly memory never shrinks. Past HEAP_SOFT the runtime is replaced when the next
+//   call is for a different build (switching loadouts of one build keeps it); past HEAP_HARD
+//   it is replaced after the call regardless.
 
 export type Call = { id: number; fn: string; args: unknown[] };
 export type Info = {
 	/** PoB restarts after a jewel file was fetched. */
 	restarts: number;
-	/** Fresh runtimes after the memory limit. */
+	/** Fresh runtimes after the memory limit or a trap. */
 	fresh: number;
 	/** WebAssembly memory and Lua's share of it, in MB. */
 	heapMb: number;
@@ -31,7 +38,7 @@ type Pin = { tag: string; commit: string; pack: string };
 type Runtime = {
 	FS: {
 		mkdirTree(path: string): void;
-		writeFile(path: string, data: Uint8Array): void;
+		writeFile(path: string, data: Uint8Array | string): void;
 		chdir(path: string): void;
 	};
 	HEAPU8: Uint8Array;
@@ -49,14 +56,29 @@ type Lua = {
 };
 
 const POB = "/pob";
-const HEAP_LIMIT = 768 * 1048576;
-const JEWEL = /^Data\/TimelessJewelData\/[A-Za-z0-9]+\.zip(\.part\d+)?$/;
+const ARGS_FILE = "/tmp/lioneye-call.json";
 const MB = 1048576;
+const HEAP_SOFT = 768 * MB;
+const HEAP_HARD = 1536 * MB;
+const JEWEL = /^(Data\/TimelessJewelData\/[A-Za-z0-9]+\.zip)(\.part\d+)?$/;
+const MAX_PARTS = 64;
+
+// Reads a call's arguments from ARGS_FILE (see the top of this file).
+const CALL_FILE_LUA = `
+function host_call_file(name, path)
+	local f = assert(io.open(path, "rb"))
+	local text = f:read("*a")
+	f:close()
+	return host_call_json(name, text)
+end`;
 
 const scope = self as unknown as {
 	postMessage(message: Reply): void;
 	onmessage: ((event: MessageEvent<Call>) => void) | null;
 };
+
+/** A user-facing failure: the runtime itself is fine. */
+class Failure extends Error {}
 
 let pin: Pin | undefined;
 let files: [string, Uint8Array][] | undefined;
@@ -64,13 +86,23 @@ let boot: Uint8Array | undefined;
 const jewels = new Map<string, Uint8Array>();
 const absent = new Set<string>();
 let lua: Lua | undefined;
+/** PoB is half-loaded (a stopped calculation or a failed restart): restart before use. */
+let stale = false;
+/** The build the runtime last calculated, and whether it's past HEAP_SOFT. */
+let lastXml: unknown;
+let overSoft = false;
 let restarts = 0;
 let fresh = 0;
 let startMs = 0;
 
 async function fetchOk(url: string, init?: RequestInit): Promise<Response> {
-	const response = await fetch(url, init);
-	if (!response.ok) throw new Error(`${url} not loaded (${response.status})`);
+	let response: Response;
+	try {
+		response = await fetch(url, init);
+	} catch {
+		throw new Failure("PoB files not loaded. Reload.");
+	}
+	if (!response.ok) throw new Failure(`PoB files not loaded (${response.status}). Reload.`);
 	return response;
 }
 
@@ -98,24 +130,35 @@ function write(runtime: Runtime, path: string, data: Uint8Array): void {
 	runtime.FS.writeFile(full, data);
 }
 
-// A new Lua state with PoB and the bridge loaded. Throws if PoB doesn't start.
+// A new Lua state with PoB and the bridge loaded. Until it succeeds, PoB counts as stale.
 function startPob(state: Lua): void {
-	if (state.init() !== 0) throw new Error(`PoB didn't start: ${state.result()}`);
+	stale = true;
+	lastXml = undefined;
+	if (state.init() !== 0) throw new Failure(`PoB not started. Reload. (${state.result()})`);
 	for (const name of absent) state.dostring(`host_absent[${JSON.stringify(name)}] = true`);
-	if (state.dofile(`${POB}/pob-host.lua`) !== 0) throw new Error(state.result());
+	if (state.dofile(`${POB}/pob-host.lua`) !== 0) throw new Failure(`PoB not started. Reload. (${state.result()})`);
+	if (state.dostring(CALL_FILE_LUA) !== 0) throw new Failure(`PoB not started. Reload. (${state.result()})`);
+	stale = false;
 }
 
-// A calculation stopped for a jewel file whose download then failed: PoB is half-loaded.
-let stale = false;
+function restart(state: Lua): void {
+	const started = performance.now();
+	startPob(state);
+	restarts++;
+	startMs += performance.now() - started;
+}
+
+function dropRuntime(): void {
+	if (!lua) return;
+	lua = undefined;
+	stale = false;
+	overSoft = false;
+	lastXml = undefined;
+	fresh++;
+}
 
 async function ready(): Promise<Lua> {
-	if (lua && stale) {
-		const started = performance.now();
-		startPob(lua);
-		stale = false;
-		restarts++;
-		startMs += performance.now() - started;
-	}
+	if (lua && stale) restart(lua);
 	if (lua) return lua;
 	const started = performance.now();
 	await loadFiles();
@@ -127,6 +170,7 @@ async function ready(): Promise<Lua> {
 	for (const [path, data] of files!) write(runtime, path, data);
 	write(runtime, "boot.lua", boot!);
 	for (const [path, data] of jewels) write(runtime, path, data);
+	runtime.FS.mkdirTree("/tmp");
 	runtime.FS.chdir(POB);
 	const init = runtime.cwrap("pob_init", "number", ["string", "string"]);
 	const state: Lua = {
@@ -145,9 +189,8 @@ async function ready(): Promise<Lua> {
 	return state;
 }
 
-// One timeless jewel file into memory: from Cache Storage, else downloaded and kept there.
-async function supply(state: Lua, name: string): Promise<void> {
-	if (!JEWEL.test(name)) throw new Error(`PoB asked for ${name}; only timeless jewel data is allowed`);
+// One jewel file, from Cache Storage or the network (kept in Cache Storage). Null on a 404.
+async function download(name: string): Promise<Uint8Array | null> {
 	const url = `https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/${pin!.commit}/src/${name}`;
 	let cache: Cache | undefined;
 	try {
@@ -161,55 +204,79 @@ async function supply(state: Lua, name: string): Promise<void> {
 		try {
 			fetched = await fetch(url);
 		} catch {
-			throw new Error("Jewel data not downloaded. Retry.");
+			throw new Failure("Jewel data not downloaded. Retry.");
 		}
-		if (fetched.status === 404) {
-			absent.add(name);
-			return;
-		}
-		if (!fetched.ok) throw new Error(`Jewel data not downloaded (${fetched.status}). Retry.`);
+		if (fetched.status === 404) return null;
+		if (!fetched.ok) throw new Failure(`Jewel data not downloaded (${fetched.status}). Retry.`);
 		if (cache) await cache.put(url, fetched.clone()).catch(() => undefined);
 		response = fetched;
 	}
-	const data = new Uint8Array(await response.arrayBuffer());
+	return new Uint8Array(await response.arrayBuffer());
+}
+
+function store(state: Lua, name: string, data: Uint8Array | null): void {
+	if (data === null) {
+		absent.add(name);
+		return;
+	}
 	jewels.set(name, data);
 	write(state.runtime, name, data);
 }
 
+// The jewel PoB asked for, whole: X.zip, else every X.zip.partN up to the first 404.
+async function supply(state: Lua, name: string): Promise<void> {
+	const match = JEWEL.exec(name);
+	if (!match) {
+		absent.add(name);
+		return;
+	}
+	const zip = match[1];
+	if (!jewels.has(zip) && !absent.has(zip)) store(state, zip, await download(zip));
+	if (jewels.has(zip)) return;
+	for (let part = 0; part < MAX_PARTS; part++) {
+		const partName = `${zip}.part${part}`;
+		if (jewels.has(partName)) continue;
+		if (absent.has(partName)) return;
+		const data = await download(partName);
+		store(state, partName, data);
+		if (data === null) return;
+	}
+}
+
 async function run(fn: string, args: unknown[]): Promise<string> {
 	const text = JSON.stringify({ n: args.length, args: args.map((arg) => (arg === undefined ? null : arg)) });
-	for (let attempt = 0; attempt < 40; attempt++) {
+	const call = JSON.stringify({ n: 2, args: [fn, ARGS_FILE] });
+	for (let attempt = 0; attempt < 8; attempt++) {
+		// Past HEAP_SOFT, a different build gets a fresh runtime.
+		if (lua && overSoft && fn !== "warm" && args[0] !== lastXml) dropRuntime();
 		const state = await ready();
 		if (fn === "warm") return "{}";
-		const status = state.call(fn, text);
+		state.runtime.FS.writeFile(ARGS_FILE, text);
+		const status = state.call("host_call_file", call);
 		const need = state.missing();
 		if (need) {
-			try {
-				await supply(state, need);
-			} catch (err) {
-				stale = true;
-				throw err;
-			}
-			const started = performance.now();
-			startPob(state);
-			startMs += performance.now() - started;
-			restarts++;
+			stale = true;
+			await supply(state, need);
+			restart(state);
 			continue;
 		}
-		if (status !== 0) throw new Error(state.result());
+		lastXml = args[0];
+		if (status !== 0) throw new Failure(state.result());
 		return state.result();
 	}
-	throw new Error("Too many jewel files");
+	throw new Failure("Jewel data incomplete. Retry.");
 }
 
 function info(): Info {
-	return {
-		restarts,
-		fresh,
-		heapMb: Math.round((lua?.runtime.HEAPU8.length ?? 0) / MB),
-		luaMb: Math.round((lua?.memory() ?? 0) / MB),
-		startMs: Math.round(startMs),
-	};
+	let heap = 0;
+	let luaBytes = 0;
+	try {
+		heap = lua?.runtime.HEAPU8.length ?? 0;
+		luaBytes = lua?.memory() ?? 0;
+	} catch {
+		// A dropped or broken runtime has nothing to report.
+	}
+	return { restarts, fresh, heapMb: Math.round(heap / MB), luaMb: Math.round(luaBytes / MB), startMs: Math.round(startMs) };
 }
 
 async function handle(call: Call): Promise<void> {
@@ -220,18 +287,19 @@ async function handle(call: Call): Promise<void> {
 		const json = await run(call.fn, call.args);
 		reply = { id: call.id, ok: true, json, ms: Math.round(performance.now() - started), info: info() };
 	} catch (err) {
-		const error = err instanceof Error ? err.message : String(err);
+		// Anything but a Failure came out of WebAssembly: the runtime can't be trusted.
+		if (!(err instanceof Failure)) dropRuntime();
+		const error = err instanceof Failure ? err.message : `PoB stopped. Retry. (${String(err)})`;
 		reply = { id: call.id, ok: false, error, ms: Math.round(performance.now() - started), info: info() };
 	}
-	if (lua && lua.runtime.HEAPU8.length > HEAP_LIMIT) {
-		lua = undefined;
-		fresh++;
-	}
+	const heap = lua ? lua.runtime.HEAPU8.length : 0;
+	if (heap > HEAP_HARD) dropRuntime();
+	else overSoft = heap > HEAP_SOFT;
 	scope.postMessage(reply);
 }
 
 let queue: Promise<void> = Promise.resolve();
 scope.onmessage = (event) => {
 	const call = event.data;
-	queue = queue.then(() => handle(call));
+	queue = queue.then(() => handle(call)).catch(() => undefined);
 };

@@ -19,6 +19,15 @@ on:
       - "web/pob-test.html"
       - "web/public/pob/**"
       - "web/vite.config.ts"
+      - "web/vite-web-only.ts"
+      - "web/vite.atlas.config.ts"
+      - "web/public/fetch-test.html"
+      - "api/**"
+      - "strats/builds/**"
+      - "seeding/**"
+      - "package-lock.json"
+      - "log-api/Cargo.toml"
+      - "log-api/Cargo.lock"
       - ".github/workflows/pob-runtime.yml"
   workflow_dispatch:
 
@@ -42,7 +51,9 @@ jobs:
 
       # The PoB pin (tag and commit) lives in pob-runtime/pin.json, for CI and Vercel alike.
       - name: Read the PoB pin
-        run: echo "POB_COMMIT=$(jq -r .commit pob-runtime/pin.json)" >> "$GITHUB_ENV"
+        run: |
+          echo "POB_COMMIT=$(jq -r .commit pob-runtime/pin.json)" >> "$GITHUB_ENV"
+          echo "POB_TAG=$(jq -r .tag pob-runtime/pin.json)" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -82,7 +93,7 @@ jobs:
         run: node pob-runtime/smoke-test.mjs pob-runtime/dist
 
       - name: Get Path of Building at the pin
-        run: bash pob-runtime/fetch-pob.sh "$POB_COMMIT" pob-runtime/pob
+        run: bash pob-runtime/fetch-pob.sh "$POB_COMMIT" pob-runtime/pob "$POB_TAG"
 
       # Loads PoB and Lioneye's bridge into the runtime and calculates the League page's
       # builds, fetching timeless jewel files on demand.
@@ -207,3 +218,11 @@ jobs:
       - name: PoB worker in Chromium and Firefox
         timeout-minutes: 30
         run: node "$RUNNER_TEMP/pw/browser-test.mjs" http://localhost:4173
+
+      # The exe's build of the guide leaves out what only lioneye.dev serves.
+      - name: Desktop build leaves out web-only files
+        run: |
+          npm -w web run build:desktop
+          for f in pob fetch-test.html signin-test.html home.html pob-test.html; do
+            if [ -e "web/dist/$f" ]; then echo "::error::web/dist/$f is in the desktop build"; exit 1; fi
+          done

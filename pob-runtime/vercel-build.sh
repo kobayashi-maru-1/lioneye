@@ -10,7 +10,8 @@ set -euo pipefail
 (cd web/public/pob/runtime && sha256sum -c --quiet SHA256SUMS)
 
 commit="$(node -p 'require("./pob-runtime/pin.json").commit')"
-bash pob-runtime/fetch-pob.sh "$commit" pob-runtime/pob
+tag="$(node -p 'require("./pob-runtime/pin.json").tag')"
+bash pob-runtime/fetch-pob.sh "$commit" pob-runtime/pob "$tag"
 node pob-runtime/pack-pob.mjs pob-runtime/pob log-api/src/pob-host.lua web/public/pob
 
 rm -rf web/public/pob/samples

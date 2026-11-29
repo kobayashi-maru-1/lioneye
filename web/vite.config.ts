@@ -1,10 +1,12 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { dropWebOnly } from "./vite-web-only.ts";
 
 // https://vitejs.dev/config/
 // Builds the copy that lioneye.exe serves, from the root: the guide (index.html) and the
 // in-game bar (overlay.html). No service worker, so a new exe always shows its own UI.
-// The web build (not --mode desktop) adds the step 1 PoB worker test page (pob-test.html).
+// The web build (not --mode desktop) adds the step 1 PoB worker test page (pob-test.html);
+// the desktop build drops the files only lioneye.dev serves (vite-web-only.ts).
 export default defineConfig(({ mode }) => ({
   base: "/",
   build: {
@@ -27,5 +29,5 @@ export default defineConfig(({ mode }) => ({
       "/api": { target: "http://127.0.0.1:6754" },
     },
   },
-  plugins: [react()],
+  plugins: [react(), ...(mode === "desktop" ? [dropWebOnly()] : [])],
 }));

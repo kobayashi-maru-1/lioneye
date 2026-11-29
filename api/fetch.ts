@@ -13,7 +13,8 @@ const SUPABASE_URL = process.env.VITE_SUPABASE_URL ?? "";
 const SUPABASE_KEY = process.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "";
 const USER_AGENT = "Lioneye (lioneye.dev)";
 const MAX_BYTES = 4 * 1024 * 1024;
-const TIMEOUT_MS = 15_000;
+// The whole request, redirects included; under the Hobby plan's default function duration.
+const TIMEOUT_MS = 9_000;
 const MAX_HOPS = 3;
 
 // Account "Name-1234", league address part, character name: as log-api/src/ninja-character.rs.
@@ -107,10 +108,12 @@ async function readBody(response: Response, stream: boolean): Promise<ArrayBuffe
 			if (size > MAX_BYTES) return null;
 			if (stream) {
 				text += decoder.decode(value, { stream: true });
-				// One event: "data: ..." up to a blank line.
-				const end = /\r?\n\r?\n/.exec(text);
-				if (end && text.slice(0, end.index).includes("data:")) {
-					return new TextEncoder().encode(`${text.slice(0, end.index)}\n`).buffer as ArrayBuffer;
+				// The first finished block with a "data:" line (comments and retry lines skipped).
+				const blocks = text.split(/\r?\n\r?\n/);
+				blocks.pop(); // not finished yet
+				const event = blocks.find((block) => /^data:/m.test(block));
+				if (event !== undefined) {
+					return new TextEncoder().encode(`${event}\n`).buffer as ArrayBuffer;
 				}
 			}
 		}
@@ -147,13 +150,15 @@ export async function GET(request: Request): Promise<Response> {
 	if (!allowed) return answer(403, "Site not allowed");
 
 	const started = Date.now();
+	// One deadline for the whole request, redirects included.
+	const signal = AbortSignal.timeout(TIMEOUT_MS);
 	let hops = 0;
 	try {
 		for (;;) {
 			const response = await fetch(url, {
 				redirect: "manual",
 				headers: { "user-agent": USER_AGENT, accept: allowed.stream ? "text/event-stream" : "*/*" },
-				signal: AbortSignal.timeout(TIMEOUT_MS),
+				signal,
 			});
 			if (response.status >= 300 && response.status < 400 && response.headers.get("location")) {
 				await response.body?.cancel().catch(() => undefined);
@@ -166,7 +171,7 @@ export async function GET(request: Request): Promise<Response> {
 				continue;
 			}
 			const body = await readBody(response, allowed.stream === true);
-			if (body === null) return answer(413, "Too big");
+			if (body === null) return answer(413, "Over 4 MB");
 			// These statuses can't carry a body.
 			const empty = [204, 205, 304].includes(response.status);
 			return new Response(empty ? null : body, {
@@ -174,6 +179,9 @@ export async function GET(request: Request): Promise<Response> {
 				headers: {
 					"content-type": response.headers.get("content-type") ?? "application/octet-stream",
 					"cache-control": "no-store",
+					// The site's content type comes from another site: never run it on lioneye.dev.
+					"x-content-type-options": "nosniff",
+					"content-security-policy": "sandbox",
 					"x-lioneye-from": "site",
 					"x-lioneye-hops": String(hops),
 					"x-lioneye-ms": String(Date.now() - started),
@@ -182,7 +190,7 @@ export async function GET(request: Request): Promise<Response> {
 		}
 	} catch (err) {
 		const timedOut = err instanceof Error && err.name === "TimeoutError";
-		return answer(504, timedOut ? "Site didn't answer" : "Site not reached", {
+		return answer(504, timedOut ? "Site didn't answer. Retry." : "Site not reached. Retry.", {
 			"x-lioneye-ms": String(Date.now() - started),
 		});
 	}

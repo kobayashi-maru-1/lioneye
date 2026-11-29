@@ -1,7 +1,7 @@
 // Step 1 browser test: opens /pob-test.html?auto in Chromium and Firefox (Playwright,
 // headless), waits for every League page build to be calculated, and prints the timings.
 // Usage: node browser-test.mjs <base-url>   (run where the playwright package is installed)
-// Fails when a build isn't calculated in a browser.
+// Fails when a build isn't calculated in a browser or a run doesn't finish.
 
 import { chromium, firefox } from "playwright";
 
@@ -24,14 +24,15 @@ for (const [name, type] of [
 	await page.waitForSelector("body[data-done]", { timeout: 15 * 60 * 1000 });
 	const results = await page.evaluate(() => window.pobResults);
 	const status = await page.textContent("#status");
+	const samples = await page.evaluate(async () => (await (await fetch("/pob/samples/index.json")).json()).length);
 	await browser.close();
+	if (status !== "Done" || results.rows.length !== samples) {
+		console.log(`FAIL ${name}: run didn't finish (${status}; ${results.rows.length} of ${samples} builds)`);
+		failed++;
+	}
 
 	console.log(`${name}: ${results.agent}`);
 	console.log(`  cold start ${num(results.coldMs)} ms; whole run ${num((Date.now() - started) / 1000)} s; ${status}`);
-	if (results.rows.length === 0) {
-		console.log(`FAIL ${name}: no builds calculated`);
-		failed++;
-	}
 	for (const row of results.rows) {
 		if (!row.ok) {
 			console.log(`FAIL ${name} ${row.build}: ${row.error}`);

@@ -4,16 +4,30 @@
 # lua/, plus manifest.xml and LICENSE.md. Same file selection, but no compound-assignment
 # rewrite: pob-web's Lua 5.2 fork reads "x += 1" itself.
 # TODO (plan section 10): move the file list into one shared file both scripts read.
-# Usage: fetch-pob.sh <commit> <out-dir>
+# Usage: fetch-pob.sh <commit> <out-dir> [<tag>]
+# With a tag (pin.json's), stops unless the tag is that commit: the exe fetches PoB and its
+# jewel files by tag, the browser by commit, so the two must name the same PoB.
 set -euo pipefail
 
 commit="$1"
 out="$2"
+tag="${3:-}"
+repo=https://github.com/PathOfBuildingCommunity/PathOfBuilding.git
+
+if [ -n "$tag" ]; then
+	# An annotated tag lists its commit as "<tag>^{}", after the tag itself.
+	tagged="$(git ls-remote "$repo" "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
+	if [ "$tagged" != "$commit" ]; then
+		echo "pin.json: tag $tag is ${tagged:-missing}, not commit $commit" >&2
+		exit 1
+	fi
+fi
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 git -C "$work" init -q
-git -C "$work" remote add origin https://github.com/PathOfBuildingCommunity/PathOfBuilding.git
+git -C "$work" remote add origin "$repo"
 git -C "$work" fetch -q --depth 1 --filter=blob:none origin "$commit"
 git -C "$work" sparse-checkout set --no-cone '/src/GameVersions.lua'
 git -C "$work" checkout -q FETCH_HEAD

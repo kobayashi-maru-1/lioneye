@@ -1399,6 +1399,7 @@ local function healthFindings()
 			end
 		end
 	end
+	table.sort(deadLines)
 	if #deadLines > 0 then
 		add("low", "gear", string.format("%d affix(es) spent on reduced attribute requirements: %s", #deadLines, table.concat(deadLines, "; ")),
 			"Usually a dead affix: the same suffix slot could carry resistance, life or an attribute, which meets the requirement and adds something. Keep it only when the item is otherwise the best available and nothing else would meet the requirement.")

@@ -114,7 +114,13 @@ function restart() {
 // A jewel file PoB stopped for: fetch it and write it in, or mark it absent on a 404.
 async function supply(name) {
 	const url = JEWEL_BASE + name;
-	const response = await fetch(url);
+	let response;
+	try {
+		response = await fetch(url);
+	} catch (err) {
+		console.log(`  jewel file ${name}: not reached (${err.message}); nothing stored`);
+		return false;
+	}
 	if (response.status === 404) {
 		absentNames.add(name);
 		console.log(`  jewel file ${name}: doesn't exist (normal end of parts)`);

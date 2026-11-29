@@ -1,13 +1,15 @@
 // The PoB worker's loader (plans/web-app.md section 6): starts worker.ts when a page needs
 // numbers, queues calls to it, and unloads it after IDLE_MS with nothing to do, as the exe's
-// PoB does today (log-api/src/pob.rs). A worker that crashes fails its pending calls; the
-// next call starts a new one.
+// PoB does today (log-api/src/pob.rs). A worker that crashes, or a call with no answer
+// within CALL_MS, fails its pending calls; the next call starts a new worker.
 
 import type { Call, Info, Reply } from "./worker";
 
 export type Answer = { json: string; ms: number; info: Info };
 
 const IDLE_MS = 10 * 60 * 1000;
+// Longest one call may take: a cold start in Firefox plus a Glorious Vanity download.
+const CALL_MS = 3 * 60 * 1000;
 
 type Pending = { resolve(answer: Answer): void; reject(error: Error): void };
 
@@ -16,6 +18,7 @@ export class PobEngine {
 	private nextId = 1;
 	private readonly pending = new Map<number, Pending>();
 	private idle: ReturnType<typeof setTimeout> | undefined;
+	private stuck: ReturnType<typeof setTimeout> | undefined;
 	private readonly idleMs: number;
 
 	constructor(idleMs = IDLE_MS) {
@@ -53,7 +56,15 @@ export class PobEngine {
 			this.pending.set(id, { resolve, reject });
 			const message: Call = { id, fn, args };
 			worker.postMessage(message);
+			this.watch();
 		});
+	}
+
+	// A call that never answers (PoB stuck in a loop) stops the worker; the next call starts
+	// a new one. Calls run one at a time, so the clock restarts with each answer.
+	private watch(): void {
+		clearTimeout(this.stuck);
+		if (this.pending.size > 0) this.stuck = setTimeout(() => this.fail("PoB stopped. Retry."), CALL_MS);
 	}
 
 	private start(): Worker {
@@ -66,17 +77,19 @@ export class PobEngine {
 			this.pending.delete(reply.id);
 			if (reply.ok) waiting.resolve({ json: reply.json, ms: reply.ms, info: reply.info });
 			else waiting.reject(new Error(reply.error));
+			this.watch();
 			this.arm();
 		};
 		worker.onerror = (event) => {
 			event.preventDefault();
-			this.fail(event.message || "PoB stopped");
+			this.fail(event.message ? `PoB stopped. Retry. (${event.message})` : "PoB stopped. Retry.");
 		};
 		this.worker = worker;
 		return worker;
 	}
 
 	private fail(message: string): void {
+		clearTimeout(this.stuck);
 		this.worker?.terminate();
 		this.worker = undefined;
 		for (const waiting of this.pending.values()) waiting.reject(new Error(message));
