@@ -2,7 +2,7 @@
 
 Lioneye becomes a private web app at quadtens.com (Vercel and Supabase) that runs in each
 person's normal browser. Only approved Google accounts can use it. Friends see each
-other's current characters and campaign progress, and share atlas trees, trade searches,
+other's characters, builds and campaign progress, and share atlas trees, trade searches,
 reference builds and more on the League page. Path of Building (PoB) calculations run in
 the browser. A new, smaller exe stays as a tray helper: it reads the game log, runs the
 in-game bar, keeps a hidden copy of the web app running so progress and the bar work with
@@ -44,11 +44,14 @@ database (section 12, step 4).
     their account). The character their Lioneye is following now is marked current and
     listed first, with when they last played. Friends can view a build read-only (stats,
     gear, skills, tree), copy its PoB code, compare it with their own build, and see its
-    trade searches. A character's owner can **Remove** it from the list; playing it again
-    puts it back. Only that player updates their characters (their engine view, or a tab
-    of theirs), so with neither running they stay as last fetched and show when they were
-    **Updated**. A character with no matching poe.ninja character shows its progress and
-    "No poe.ninja character".
+    trade searches. A character's owner can **Remove** any of their characters from the
+    list, the current one included; playing it again puts it back. Members who don't run
+    the exe can add characters by picking them from their poe.ninja account's list.
+    Characters from past leagues are folded under **Past leagues**. Only that player
+    updates their characters (their engine view, or a tab of theirs), so with neither
+    running they stay as last fetched and show when they were **Updated**. A character
+    without a poe.ninja build says why: **Not on poe.ninja yet**, **Private profile**,
+    **No account set** or **poe.ninja unreachable**.
   - **Campaign progress:** each player's character name, act, zone and level. Log lines
     never leave the PC.
   - **The League page** (section 13): atlas trees, trade searches, reference PoB builds,
@@ -82,12 +85,25 @@ database (section 12, step 4).
   friends can read it. The bar's set picks
   (the ‹ › arrows on Tree, Gems and Gear) are stored with progress, so the bar and the
   guide show the same set.
-- **poe.ninja characters** work in any browser, through the Vercel function. The
-  player's engine view checks their current character for changes every 3 minutes, and
-  their other characters when Lioneye starts; with no engine view, one open tab of
-  theirs does (the others stand by). Vercel's free plan can only schedule a job
-  once a day (<https://vercel.com/docs/cron-jobs/usage-and-pricing>), so nothing polls
-  when neither is running. The exe only adds the signed-in re-read on level-up.
+- **poe.ninja characters** work in any browser, through the Vercel function. poe.ninja
+  addresses a character by account, league and name (`log-api/src/ninja-character.rs:108-110`),
+  and a character's build is the one with the same name on the person's account; if the
+  name appears in two leagues, poe.ninja's current flag wins, then the highest level
+  (`ninja-character.rs:131-147`). The player's engine view checks:
+  - their current character every 3 minutes, by its poe.ninja version (as the Live
+    character feature does today, `web/src/components/LiveCharacter/index.tsx:33`)
+  - while the current character isn't on poe.ninja yet (its re-reads can be an hour or
+    more apart, `ninja-character.rs:17`), the account's character list every 3 minutes
+    instead, until it appears
+  - their other characters when Lioneye starts; removed characters are skipped
+  - a character that was matched before keeps its last build if poe.ninja stops
+    returning it
+
+  With no engine view, one open tab of theirs does the same (the others stand by), and
+  skips characters **Updated** within the last hour, so page loads don't re-check them
+  all. Vercel's free plan can only schedule a job once a day
+  (<https://vercel.com/docs/cron-jobs/usage-and-pricing>), so nothing polls when neither
+  is running. The exe only adds the signed-in re-read on level-up.
 - **PC to web app:** the exe signs in as the person with Google through the system
   browser (section 4). No certificate or key built into the exe.
 - **Actions on a PC:** only through `lioneye://` links carrying a one-time token (section
@@ -150,9 +166,9 @@ so deleting the account removes them completely in one step (section 4).
 |---|---|---|---|
 | `members` | Approved Google email, account id, admin flag | Admins only | Admins only (by hand in the dashboard) |
 | `profiles` | Display name | Members | The person |
-| `settings` | Private per-person settings (PoE account name, poe.ninja character, layout, trade options) | The person | The person |
+| `settings` | Private per-person settings (PoE account name for poe.ninja, layout, trade options) | The person | The person |
 | `plans` | The person's guide builds (what their own guide follows): a PoB code (size-capped) and its fingerprint, a title, and where it came from (a pasted code or link, a PoB file the exe follows, or their poe.ninja character) | The person | The person |
-| `characters` | One row per person and character (matched to its `progress` row by name): class, level, whether it's the person's **current** character (one per person, the one their Lioneye follows), whether its owner removed it from the list, its poe.ninja build (the poe.ninja character with the same name on their account) as a PoB code (size-capped) and fingerprint, and when it was last checked (**Updated**) | Members | The person |
+| `characters` | One row per person and character (matched to its `progress` row by name): class, level, its league (name, and the part poe.ninja's addresses use), whether it's the person's **current** character (at most one per person, enforced by a unique index), whether its owner removed it from the list, where it came from (the game log or a pick from poe.ninja), its poe.ninja match state (matched, not listed yet, private profile, no account set, poe.ninja unreachable), its poe.ninja build as a PoB code (size-capped) and fingerprint, poe.ninja's version for the change check, and when it was last checked (**Updated**) | Members | The person, only through `save_character()` (below) |
 | `results` | The results cache: PoB results per code fingerprint, engine revision, loadout and skill pick (size-capped, labels included): stats, tree extras, Build health. Numbers only, never the code. The skill pick is everything today's pick holds (`log-api/src/pob.rs:44-56`): skill id, socket group label and position, skill position, part, minion and minion skill. Config changes and Compare are calculated on the spot and never stored | Members | Only through `store_result()` (below); never updated. An owner of any row with that fingerprint, or an admin, can delete its results (**Recalculate**), which only makes them recalculate |
 | `engine` | One row: the current engine revision | Members | Andy, by hand, as part of the database change that ships a new engine revision |
 | `progress` | One row per person and character: ticked steps, position, route options, chosen guide build and loadout, set picks, act, zone, level, a reset counter, a row version and when it last changed | Members | The person, only through `apply_progress()` (below) |
@@ -164,6 +180,8 @@ so deleting the account removes them completely in one step (section 4).
 **Fingerprints are computed by the database** from the code (a generated column,
 `sha256(code::bytea)`: codes are base64url text, and `convert_to()` isn't allowed in a
 generated column; step 3 checks it), so a browser can't attach results to the wrong code.
+A check on each code column allows only base64url characters, since `::bytea` would read
+a backslash as an escape.
 
 **Storing a result goes through `store_result()`,** which only accepts a result when:
 
@@ -212,12 +230,27 @@ The engine view:
 
 - starts a new character at an "is now level 2" line shortly after entering The
   Twilight Strand (the start of Act 1), creates its `progress` and `characters` rows and
-  marks it current
-- otherwise follows only the current character's name; every other name is ignored
+  marks it current. If rows with that name already exist (a character deleted and made
+  again under the same name), they're reset instead: the reset counter rises, and the
+  build and the removed mark are cleared
+- otherwise follows only the current character's name; every other name is ignored, so
+  a party member never creates a row
 - lets the person pick the current character by hand in settings (for an alt, or a
   character started before Lioneye)
-- clears a character's "removed from the list" mark when it becomes current again or its
-  progress changes, so playing it again puts it back on the Characters list
+
+**Characters change through one function, `save_character()`,** for the engine view and
+tabs alike: it creates a character's `characters` and `progress` rows together, switches
+which one is current in the same statement (at most one current per person, enforced by
+a unique index), stores a poe.ninja build, and marks a character removed. A member who
+doesn't run the exe can also pick characters from their poe.ninja account's list in the
+web app; those show their poe.ninja build, with no campaign progress unless the exe
+plays them. `apply_progress()` clears a character's removed mark whenever its progress
+changes, and making a character current clears it too, so playing it again puts it back
+on the Characters list.
+
+**Past leagues:** each character carries its league. The Characters section shows each
+member's characters in the current league, and folds the rest under **Past leagues**,
+still openable.
 
 Until a new character's row exists, the engine view keeps its progress in its own
 storage (section 7). Only the engine view following a log writes position and ticks from
@@ -592,9 +625,11 @@ Windows 10 and 11).
     beginning, as today (`log_reader.rs:34-39`). A game restart doesn't go through that
     rule: closing the game ends the watch loop and the next game start builds a new
     reader (`log-api/src/watcher.rs:164,207-210`). So when the watcher rebuilds the
-    reader within the same exe run and the fingerprint differs (a fresh
-    `LatestClient.txt`, `watcher.rs:16`), it also starts at the beginning. Only a cold
-    exe start with a mismatch starts at the end.
+    reader after the game closed, on the same log path, and the fingerprint differs (a
+    fresh `LatestClient.txt`, `watcher.rs:16`), it also starts at the beginning. The
+    watcher also rebuilds the reader when the log setting changes (`watcher.rs:185-188`);
+    that points at a different log, possibly an old `Client.txt` full of past level-ups,
+    so it starts at the end. A cold exe start with a mismatch also starts at the end.
   - The exe only finds the log while the game runs (`watcher.rs:149-153`), so a resume
     waits until it does. If a WebView2 process fails, the
   exe recreates the engine view; wry 0.57 has no process-failed hook, so the exe uses
@@ -785,8 +820,12 @@ built into the exe (`log-api/src/server.rs:29`).
 | Who approves members | Andy only |
 | Admin work | By hand in the Supabase dashboard; no stored admin key |
 | Removing a member | Delete their account; everything they own cascades |
-| What friends share | Characters (each player's poe.ninja character), campaign progress, the League page; guide builds are private |
-| Characters list | A section of the League page, separate from reference builds: every member with every character they've played, the current one marked and first; each with its progress and its poe.ninja build (matched by name); friends view a build read-only, copy its code, compare it, and see its trade searches; the owner can **Remove** a character, and playing it again puts it back; only that player updates them (engine view, else one tab): the current character every 3 minutes, others when Lioneye starts; otherwise they show when they were **Updated**; characters without a poe.ninja match show progress only |
+| What friends share | The Characters section (every member's characters, progress and poe.ninja builds), the League page; guide builds are private |
+| Characters from no exe | Members can pick characters from their poe.ninja account's list in the web app |
+| Past leagues on Characters | Folded under **Past leagues** per member, still openable |
+| Remove | On any of the owner's characters, the current one included; playing it again puts it back |
+| Reused character names | A new level-2 start under an existing name resets that character |
+| Characters list | A section of the League page, separate from reference builds: every member with every character they've played, the current one marked and first; each with its progress and its poe.ninja build (matched by name); friends view a build read-only, copy its code, compare it, and see its trade searches; the owner can **Remove** a character, and playing it again puts it back; only that player updates them (engine view, else one tab): the current character every 3 minutes, others when Lioneye starts; otherwise they show when they were **Updated**; characters without a poe.ninja build show progress and why (not listed yet, private profile, no account set, poe.ninja unreachable) |
 | Results cache writes | Only through `store_result()`: fingerprint in use, current engine revision (an `engine` row Andy raises; admins see **Engine row out of date** on a mismatch), a row cap per code at the current revision, first stands; a refused store is quiet |
 | Each person's live channel | Only that person can join it |
 | Web releases before the cutover | `web-v*` tags, published as not latest; the new updater finds the highest signed `web-v*` itself |
@@ -953,14 +992,13 @@ built into the exe (`log-api/src/server.rs:29`).
    point Vercel's production branch at `web`. `main` and GitHub Pages need no change.
 3. **Web app, no exe:** on `web`, deploy `web/` to quadtens.com, Google sign-in, the
    members check, tables and row rules with the account cascades, the storage fixes, the
-   Vercel function, **New version**, the PoB worker with the results cache, guide builds
-   and the Characters list (from poe.ninja, through the Vercel function). **Gate:**
+   Vercel function, **New version**, the PoB worker with the results cache, and guide
+   builds. **Gate:**
    - an unapproved Google account can't sign in
    - the public key alone reads and writes nothing: tables, the function, channels
    - a removed member's open session loses access within the token lifetime, and
      deleting their account removes everything they own
-   - a player's guide builds and settings are unreadable to others; their character is
-     readable but not writable by others
+   - a player's guide builds and settings are unreadable to others
    - member B can't join member A's live channel or read its presence (the link token)
    - the results cache: no direct insert or update; `store_result()` refuses a
      fingerprint no row uses, a revision other than the current one, and a second result
@@ -984,6 +1022,18 @@ built into the exe (`log-api/src/server.rs:29`).
    - one vote per member
    - every imported card opens, and no imported build carries a `Unique ID:` line
    - deleting a PoB entry leaves no results behind that no other row uses
+
+   The **Characters** section, for members without the exe at this point: `characters`
+   and `save_character()`, picking characters from a poe.ninja account's list, builds
+   matched by name, the match states, **Remove**, and **Past leagues**. **Gate:**
+   - a member's characters are readable by others but changed only by them, only through
+     `save_character()`
+   - at most one current character per person, even with two tabs switching at once
+   - each match state shows: matched, **Not on poe.ninja yet**, **Private profile**,
+     **No account set**, **poe.ninja unreachable**; a matched character keeps its build
+     when poe.ninja stops returning it
+   - a name in two leagues picks poe.ninja's current one, then the highest level
+   - **Remove** hides a character, and making it current puts it back
 5. **The new exe:** on `web`, rename the release file to `lioneye-web.zip` and use the
    `web-v*` tag prefix (section 10); remove the bundled PoB; system-browser sign-in; the
    engine view in hidden WebView2 with the host bridge and resume-from-position;
@@ -996,8 +1046,16 @@ built into the exe (`log-api/src/server.rs:29`).
      releases and the README's download link working; the new exe finds and installs its
      own `web-v*` release
 6. **Progress and the bar:** per-character `progress`, `apply_progress()` with the reset
-   counter and row version, engine mode, visible tabs as views, set picks, friends'
-   progress on the Characters list.
+   counter and row version, engine mode, visible tabs as views, set picks, characters
+   created from the game log, and friends' progress in the Characters section. **Gate:**
+   - a new level-2 character in The Twilight Strand creates its rows and becomes current;
+     a party member's level-up creates nothing
+   - a new character under an existing name resets that character's progress and build
+   - progress on a removed character puts it back on the list
+   - the current character's poe.ninja check switches to the account list while it isn't
+     listed yet, and back once it is
+   - a log setting change starts the new log at its end; a game restart reads the fresh
+     log from its start
 7. **Verification before the cutover:**
    - a verifier subagent against this plan
    - a separate code reviewer
