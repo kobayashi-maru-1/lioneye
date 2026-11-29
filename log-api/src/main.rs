@@ -18,6 +18,8 @@ mod edge;
 mod guide_move;
 #[cfg(windows)]
 mod guide_window;
+#[path = "ggg-character.rs"]
+mod ggg_character;
 mod log_reader;
 #[path = "ninja-character.rs"]
 mod ninja_character;

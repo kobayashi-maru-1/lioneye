@@ -3,17 +3,18 @@ import type { Stats } from "../components/PobStats";
 import { atom } from "jotai";
 
 /**
- * Your live character from poe.ninja (log-api/src/ninja-character.rs): the PoB code its
- * character page shows, for Compare, the Live view and Build health. Kept in sync by LiveCharacterSync.
+ * Your live character, found on poe.ninja and imported from pathofexile.com as PoB's own
+ * import does (log-api/src/ggg-character.rs, then PoB): its PoB code, for Compare, the Live
+ * view and Build health. Kept in sync by LiveCharacterSync.
  */
 export interface LiveCharacter {
-  /** poe.ninja's data version: changes each time poe.ninja re-reads the character. */
+  /** poe.ninja's data version (0: poe.ninja didn't say): a change means read it again. */
   version: number;
   name: string;
   class: string;
   level: number;
   code: string;
-  /** When poe.ninja last saw it change (UTC, ISO 8601). */
+  /** When poe.ninja last saw it change (UTC, ISO 8601); none since the import. */
   updated: string | null;
 }
 

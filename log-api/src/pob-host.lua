@@ -1527,6 +1527,65 @@ function host_stats(xml, loadout, id, label, group, skill, part, minion, minionS
 	return json.encode(statsAnswer(picked))
 end
 
+-- Character import -----------------------------------------------------------------------
+
+-- Called by the exe: a character read from pathofexile.com's character pages
+-- (ggg-character.rs), made into a build the way PoB's own account-name import does it
+-- (Classes/ImportTab.lua DownloadItems and DownloadPassiveTree, headless as
+-- HeadlessWrapper's loadBuildFromJSON). `entry` is the character's get-characters entry,
+-- `items` get-items' answer and `passives` get-passive-skills' answer, all JSON. `oldXml`
+-- (or nil) is the build imported last time: importing over it keeps its main skill, skill
+-- parts and Config, as PoB keeps them when you import again. Returns the build's XML.
+function host_import(entry, items, passives, oldXml)
+	local character = json.decode(entry)
+	local itemData = json.decode(items)
+	local passiveData = json.decode(passives)
+	if type(character) ~= "table" or type(itemData) ~= "table" or type(passiveData) ~= "table" then
+		error(KEEP .. "Character data unreadable. Retry", 0)
+	end
+	-- Whatever build PoB has is replaced: the stats answer loads its build again.
+	loadedXml = nil
+	undo = {}
+	gearCache = nil
+	treeExtrasCache = nil
+	local started = false
+	if oldXml then
+		takePromptError()
+		local bundled = onBundledTrees(oldXml)
+		loadBuildFromXML(bundled, "Character")
+		started = takePromptError() == nil
+	end
+	if not started then
+		newBuild()
+		takePromptError()
+	end
+	local base = {
+		name = character.name,
+		class = character.class,
+		-- Only the latest tree ships; PoB would put a Ruthless character on its Ruthless tree.
+		league = tostring(character.league or ""):gsub("Ruthless", ""),
+		level = character.level,
+	}
+	local forItems = copyTable(base)
+	forItems.equipment = itemData.items or {}
+	forItems.guardian = itemData.guardian
+	build.importTab:ImportItemsAndSkills(forItems, true, true, false)
+	-- Account-name answers carry no quest choices: keep the build's (as PoB does).
+	passiveData.bandit_choice = passiveData.bandit_choice or build.configTab.input.bandit
+	passiveData.pantheon_major = passiveData.pantheon_major or build.configTab.input.pantheonMajorGod
+	passiveData.pantheon_minor = passiveData.pantheon_minor or build.configTab.input.pantheonMinorGod
+	local forTree = copyTable(base)
+	forTree.passives = passiveData
+	forTree.jewels = passiveData.items
+	build.importTab:ImportPassiveTreeAndJewels(forTree, true)
+	runCallback("OnFrame")
+	local msg = takePromptError()
+	if msg then
+		error(KEEP .. "Character didn't import: " .. msg, 0)
+	end
+	return build:SaveDB("code")
+end
+
 -- Compare ----------------------------------------------------------------------------------
 -- Compare asks for every number PoB has, not just the sidebar's: its summary picks the stats
 -- that matter for the two builds, and each gap (one piece of Build 2 tried on Build 1) is a

@@ -1,6 +1,7 @@
-//! Your live character from poe.ninja, for the guide's Compare and Build health: the PoB
-//! code poe.ninja's character page shows ("Import code for Path of Building"). Only a
-//! public poe.ninja profile can be read; nothing here signs in.
+//! Your live character on poe.ninja, for the guide's Compare and Build health: finding it
+//! (an account's characters) and noticing when it changed (its version). Its PoB code now
+//! comes from pathofexile.com (ggg-character.rs): poe.ninja moved character data behind bot
+//! protection in 2026-11. Only a public poe.ninja profile can be read; nothing here signs in.
 //!
 //! - `parse_link()`: the character page's address,
 //!   `https://poe.ninja/poe1/profile/<account>/<league>/character/<name>`, checked part by
@@ -8,8 +9,6 @@
 //! - `version()`: the character's current data version, the first event of the page's own
 //!   event stream (`/poe1/api/events/character/…`). It changes when poe.ninja has re-read
 //!   the character from the game.
-//! - `fetch()`: that version's character (`/poe1/api/profile/characters/…/model/<n>`):
-//!   level, class and `pathOfBuildingExport`.
 //! - `characters()`: an account's characters, as its profile page lists them (the
 //!   account's own stream for the version, then `/poe1/api/profile/characters/<account>/<n>`),
 //!   for Settings to pick from.
@@ -232,54 +231,18 @@ fn first_version(url: &str) -> Result<u64, String> {
     }
 }
 
-/// Your live character as the guide uses it.
+/// Your live character as the guide uses it (server.rs, from pathofexile.com through PoB).
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Live {
+    /// poe.ninja's version: the guide reads the character again when it changes.
     pub version: u64,
     pub name: String,
     pub class: String,
     pub level: u32,
-    /// The PoB code poe.ninja's page shows.
+    /// The PoB code PoB's import made (ggg-character.rs).
     pub code: String,
-    /// When poe.ninja last saw it change (UTC, ISO 8601).
+    /// When poe.ninja last saw it change (UTC, ISO 8601); none now.
     pub updated: Option<String>,
-}
-
-/// The character's data (charModel) as the guide uses it; None when it isn't one.
-fn live_from_model(version: u64, model: &[u8]) -> Option<Live> {
-    let value: serde_json::Value = serde_json::from_slice(model).ok()?;
-    let character = value.get("charModel")?;
-    let text = |key: &str| character.get(key).and_then(|v| v.as_str()).map(str::to_string);
-    let code = text("pathOfBuildingExport").filter(|code| !code.is_empty())?;
-    Some(Live {
-        version,
-        name: text("name")?,
-        class: text("class").unwrap_or_default(),
-        level: character.get("level")?.as_u64()?.try_into().ok()?,
-        code,
-        updated: text("updatedUtc"),
-    })
-}
-
-/// The character at its current version. Blocking.
-pub fn fetch(character: &Character) -> Result<Live, String> {
-    let version = version(character)?;
-    let url = format!(
-        "https://poe.ninja/poe1/api/profile/characters/{}/{}/{}/model/{version}",
-        character.account, character.league, character.name
-    );
-    let (status, model) = get(&url)?;
-    match status.as_str() {
-        "200" => live_from_model(version, &model).ok_or_else(|| {
-            warn!("poe.ninja's character data had no PoB code ({url})");
-            "No PoB code on poe.ninja yet. Retry later".to_string()
-        }),
-        "404" | "401" | "403" => Err(NOT_FOUND.into()),
-        _ => {
-            warn!("poe.ninja answered {status} for {url}");
-            Err(NOT_REACHED.into())
-        }
-    }
 }
 
 #[cfg(test)]
@@ -308,29 +271,6 @@ mod tests {
         assert!(parse_link("https://poe.ninja/poe2/profile/a/l/character/c").is_none());
     }
 
-    /// Your character, read from poe.ninja: `cargo test fetches_a_real -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn fetches_a_real_character() {
-        let character = parse_link(
-            "https://poe.ninja/poe1/profile/KobayashiRyu-5788/allflame/character/KobayashiSRS",
-        )
-        .unwrap();
-        for listed in characters("KobayashiRyu-5788").unwrap() {
-            println!("listed: {listed:?}");
-        }
-        let live = fetch(&character).unwrap();
-        println!(
-            "v{} {} {} level {} updated {:?}, code {} chars",
-            live.version,
-            live.name,
-            live.class,
-            live.level,
-            live.updated,
-            live.code.len()
-        );
-    }
-
     #[test]
     fn reads_accounts_and_lists() {
         assert_eq!(parse_account(" KobayashiRyu#5788 ").as_deref(), Some("KobayashiRyu-5788"));
@@ -356,23 +296,5 @@ mod tests {
         assert_eq!(version_event(r#"data: {"version":3}"#), Some(3));
         assert_eq!(version_event(": keep-alive"), None);
         assert_eq!(version_event("data: nope"), None);
-    }
-
-    #[test]
-    fn reads_the_character() {
-        let model = br#"{"type":"x","charModel":{"name":"Kob","class":"Witch","level":27,"pathOfBuildingExport":"eNrl","updatedUtc":"2026-11-08T18:51:36Z"}}"#;
-        assert_eq!(
-            live_from_model(3, model),
-            Some(Live {
-                version: 3,
-                name: "Kob".into(),
-                class: "Witch".into(),
-                level: 27,
-                code: "eNrl".into(),
-                updated: Some("2026-11-08T18:51:36Z".into()),
-            })
-        );
-        assert!(live_from_model(3, br#"{"charModel":{"name":"Kob","level":1,"pathOfBuildingExport":""}}"#).is_none());
-        assert!(live_from_model(3, b"not json").is_none());
     }
 }

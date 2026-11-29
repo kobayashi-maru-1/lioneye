@@ -61,6 +61,15 @@ enum Kind {
     Stats,
     /// Compare's numbers (host_compare); `full` adds the source tables and the stats answer.
     Compare { full: bool },
+    /// A character from pathofexile.com made into a build (host_import); answers its XML.
+    Import,
+}
+
+/// A character's pathofexile.com answers, for host_import (ggg-character.rs).
+pub struct Imported {
+    pub entry: String,
+    pub items: String,
+    pub passives: String,
 }
 
 struct Job {
@@ -68,6 +77,7 @@ struct Job {
     xml: String,
     loadout: Option<String>,
     pick: Option<Pick>,
+    import: Option<Imported>,
     reply: oneshot::Sender<Result<String, String>>,
 }
 
@@ -110,6 +120,24 @@ impl Engine {
         self.ask(Kind::Compare { full }, xml, loadout, pick).await
     }
 
+    /// A character from pathofexile.com as a build, PoB's XML. `old_xml`: the build imported
+    /// last time, imported over so its main skill and Config stay.
+    pub async fn import(&self, character: Imported, old_xml: Option<String>) -> Result<String, String> {
+        let stopped = || "PoB isn't running. Restart the app.".to_string();
+        let (reply, answer) = oneshot::channel();
+        self.jobs
+            .send(Job {
+                kind: Kind::Import,
+                xml: old_xml.unwrap_or_default(),
+                loadout: None,
+                pick: None,
+                import: Some(character),
+                reply,
+            })
+            .map_err(|_| stopped())?;
+        answer.await.map_err(|_| stopped())?
+    }
+
     async fn ask(
         &self,
         kind: Kind,
@@ -120,7 +148,7 @@ impl Engine {
         let stopped = || "PoB isn't running. Restart the app.".to_string();
         let (reply, answer) = oneshot::channel();
         self.jobs
-            .send(Job { kind, xml, loadout, pick, reply })
+            .send(Job { kind, xml, loadout, pick, import: None, reply })
             .map_err(|_| stopped())?;
         answer.await.map_err(|_| stopped())?
     }
@@ -171,11 +199,16 @@ fn run(jobs: mpsc::Receiver<Job>, keep: impl Fn() -> bool) {
         let answer = match job.kind {
             Kind::Stats => loaded.stats(&job.xml, job.loadout.as_deref(), job.pick.as_ref()),
             Kind::Compare { full } => loaded.compare(&job.xml, job.loadout.as_deref(), job.pick.as_ref(), full),
+            Kind::Import => match job.import.as_ref() {
+                Some(character) => loaded.import(character, (!job.xml.is_empty()).then_some(job.xml.as_str())),
+                None => Err("No character to import".to_string()),
+            },
         };
         let what = match job.kind {
             Kind::Stats => "stats",
             Kind::Compare { full: true } => "compare (full)",
             Kind::Compare { full: false } => "compare",
+            Kind::Import => "import",
         };
         let result = match answer {
             Ok(json) => {
@@ -208,6 +241,7 @@ struct Pob {
     // Declared first so they drop before the Lua state they belong to.
     stats: Function,
     compare: Function,
+    import: Function,
     _lua: Lua,
     /// The unpacked copy this PoB runs from.
     dir: PathBuf,
@@ -230,7 +264,7 @@ impl Pob {
         };
         // PoB is our own bundled code and needs the full standard library (debug, jit, bit).
         let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::new()) };
-        let setup = || -> mlua::Result<(Function, Function)> {
+        let setup = || -> mlua::Result<(Function, Function, Function)> {
             let globals = lua.globals();
             globals.set("host_dir", dir.to_string_lossy().replace('\\', "/"))?;
             globals.set(
@@ -256,11 +290,15 @@ impl Pob {
                 lua.create_function(move |_, path: String| Ok(fetch(&fetch_dir, &path)))?,
             )?;
             lua.load(host.as_str()).set_name("pob-host").exec()?;
-            Ok((globals.get::<Function>("host_stats")?, globals.get::<Function>("host_compare")?))
+            Ok((
+                globals.get::<Function>("host_stats")?,
+                globals.get::<Function>("host_compare")?,
+                globals.get::<Function>("host_import")?,
+            ))
         };
-        let (stats, compare) = setup().map_err(|err| message(&err))?;
+        let (stats, compare, import) = setup().map_err(|err| message(&err))?;
         info!("PoB {} loaded in {:.1}s", version(), started.elapsed().as_secs_f32());
-        Ok(Pob { stats, compare, _lua: lua, dir, _hold: hold })
+        Ok(Pob { stats, compare, import, _lua: lua, dir, _hold: hold })
     }
 
     fn stats(&self, xml: &str, loadout: Option<&str>, pick: Option<&Pick>) -> Result<String, String> {
@@ -268,6 +306,18 @@ impl Pob {
         self.stats
             .call::<mlua::String>((xml, loadout, id, label, group, skill, part, minion, minion_skill))
             .map(|json| json.to_string_lossy())
+            .map_err(|err| message(&err))
+    }
+
+    fn import(&self, character: &Imported, old_xml: Option<&str>) -> Result<String, String> {
+        self.import
+            .call::<mlua::String>((
+                character.entry.as_str(),
+                character.items.as_str(),
+                character.passives.as_str(),
+                old_xml,
+            ))
+            .map(|xml| xml.to_string_lossy())
             .map_err(|err| message(&err))
     }
 

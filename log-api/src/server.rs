@@ -769,13 +769,65 @@ async fn ninja_version(headers: HeaderMap, Query(query): Query<NinjaQuery>) -> R
     .await
 }
 
-/// Your live character from poe.ninja: level, class and the PoB code its page shows.
-async fn ninja_character(headers: HeaderMap, Query(query): Query<NinjaQuery>) -> Response {
-    ninja_answer(&headers, &query.link, |character| {
-        crate::ninja_character::fetch(&character)
-            .and_then(|live| serde_json::to_value(live).map_err(|err| err.to_string()))
+/// Your live character (the one picked from poe.ninja's list): level, class and a PoB code,
+/// imported from pathofexile.com's character pages as PoB's own import does it
+/// (ggg-character.rs, then PoB's import code). poe.ninja's version still says when it
+/// changed; poe.ninja no longer hands out the character's data (2026-11).
+async fn ninja_character(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<NinjaQuery>,
+) -> Response {
+    // Starts curl: only for a guide page on this PC, by its local name.
+    if !local_origin(&headers) || !local_host(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(character) = crate::ninja_character::parse_link(&query.link) else {
+        return (StatusCode::BAD_REQUEST, "Character link invalid. Pick again").into_response();
+    };
+    let key = format!("{}/{}", character.account, character.name);
+    let read = tokio::task::spawn_blocking(move || {
+        // The change check only: 0 when poe.ninja can't say.
+        let version = crate::ninja_character::version(&character).unwrap_or(0);
+        crate::ggg_character::fetch(&character.account, &character.name).map(|fetched| (version, fetched))
     })
-    .await
+    .await;
+    let (version, fetched) = match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(msg)) => return (StatusCode::BAD_GATEWAY, msg).into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let old_xml = imported_builds().lock().ok().and_then(|builds| builds.get(&key).cloned());
+    let imported = crate::pob::Imported {
+        entry: fetched.entry,
+        items: fetched.items,
+        passives: fetched.passives,
+    };
+    let xml = match state.pob.import(imported, old_xml).await {
+        Ok(xml) => xml,
+        Err(msg) => return (StatusCode::BAD_GATEWAY, format!("PoB didn't import it: {msg}")).into_response(),
+    };
+    let code = crate::ggg_character::pob_code(&xml);
+    if let Ok(mut builds) = imported_builds().lock() {
+        builds.insert(key, xml);
+    }
+    Json(crate::ninja_character::Live {
+        version,
+        name: fetched.name,
+        class: fetched.class,
+        level: fetched.level,
+        code,
+        updated: None,
+    })
+    .into_response()
+}
+
+/// The build each character was last imported as (this run of the app), imported over next
+/// time so its main skill and Config stay.
+fn imported_builds() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static BUILDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    BUILDS.get_or_init(Default::default)
 }
 
 #[derive(Deserialize)]
