@@ -171,9 +171,10 @@ so deleting the account removes them completely in one step (section 4).
 | `profiles` | Display name | Members | The person |
 | `settings` | Private per-person settings (PoE account name for poe.ninja, layout, trade options) | The person | The person |
 | `plans` | The person's guide builds (what their own guide follows): a PoB code (size-capped) and its fingerprint, a title, and where it came from (a pasted code or link, a PoB file the exe follows, or their poe.ninja character) | The person | The person |
-| `characters` | One row per person and character (matched to its `progress` row by name): class, level, its league (name, and the part poe.ninja's addresses use), whether it's the person's **current** character (at most one per person, enforced by a unique index), whether its owner removed it from the list, where it came from (the game log or a pick from poe.ninja), its poe.ninja match state (matched, not listed yet, private profile, no account set, poe.ninja unreachable), its poe.ninja build as a PoB code (size-capped) and fingerprint, poe.ninja's version for the change check, and when it was last checked (**Updated**) | Members | The person, only through `save_character()` (below) |
+| `characters` | One row per person and character (matched to its `progress` row by name): class, level, its league (name, and the part poe.ninja's addresses use), whether it's the person's **current** character (at most one per person, enforced by a unique index), whether its owner removed it from the list, where it came from (the game log or a pick from poe.ninja), its poe.ninja match state (matched, not listed yet, private profile, no account set, poe.ninja unreachable), its poe.ninja build as a PoB code (size-capped) and fingerprint, poe.ninja's version for the change check together with the poe.ninja league part it belongs to (kept apart from the league shown, so a reset can remember it), and when it was last checked (**Updated**) | Members | The person, only through `save_character()` (below) |
 | `results` | The results cache: PoB results per code fingerprint, engine revision, loadout and skill pick (size-capped, labels included): stats, tree extras, Build health. Numbers only, never the code. The skill pick is everything today's pick holds (`log-api/src/pob.rs:44-56`): skill id, socket group label and position, skill position, part, minion and minion skill. Config changes and Compare are calculated on the spot and never stored | Members | Only through `store_result()` (below); never updated. An owner of any row with that fingerprint, or an admin, can delete its results (**Recalculate**), which only makes them recalculate |
 | `engine` | One row: the current engine revision | Members | Andy, by hand, as part of the database change that ships a new engine revision |
+| `season` | One row: an optional league name Andy sets by hand when the automatic pick of the current league is wrong (for example an event league listed first) | Members | Andy, by hand |
 | `progress` | One row per person and character: ticked steps, position, route options, chosen guide build and loadout, set picks, act, zone, level, a reset counter, a row version and when it last changed | Members | The person, only through `apply_progress()` (below) |
 | `gamedata` | GGG's trade data lists, newest copy | Members | Members' engine views, through a function that checks the shape and size |
 | `league` | League page entries (section 13): type, owner, the type's fields (a PoB entry's code and fingerprint among them), timestamps, an edited flag | Members | Only through `save_league_entry()`, which checks each type; the owner and admins edit and delete; cheat sheets by Andy only |
@@ -238,9 +239,15 @@ The engine view:
   already has a `progress` row (a character deleted and made again under the same name),
   it's reset instead: the reset counter rises; the build, the league and the removed mark
   are cleared; the match state goes back to **Not on poe.ninja yet**; and poe.ninja's
-  last version is kept, so a build is stored again only when poe.ninja's version is newer
-  (poe.ninja keeps listing the deleted character for an hour or more,
-  `log-api/src/ninja-character.rs:17`, and its old build mustn't come back). A character
+  last version is kept together with the poe.ninja league part it came from. poe.ninja
+  keeps listing the deleted character for an hour or more
+  (`log-api/src/ninja-character.rs:17`), and its old build mustn't come back: a match
+  whose league part and version both equal the kept pair is refused, and anything else
+  is stored. That's the not-equal test Lioneye's Live character uses today
+  (`web/src/components/LiveCharacter/index.tsx:80`); poe.ninja's version is a number per
+  account, league and name (`ninja-character.rs:94-108`), so a remade character in
+  another league starts its own count. A refused match changes nothing: the state stays
+  **Not on poe.ninja yet** and the league stays unknown. A character
   that was only picked from poe.ninja (no `progress` row yet) isn't reset: it becomes
   current, its source changes to the game log, and its `progress` row is created
 - otherwise follows only the current character's name; every other name is ignored, so
@@ -259,14 +266,30 @@ its `progress` row is created when the exe first plays it.
 
 **Remove** keeps a character off the list, even the one being played, until it next
 becomes current (after playing another character and coming back, or picking it by
-hand); making a character current clears the mark. Removed characters aren't checked on
-poe.ninja, except the current one.
+hand, even when it's already current); making a character current or picking it clears
+the mark. Removed characters aren't checked on poe.ninja, except the current one.
 
 **Past leagues:** each character carries its league, filled in or corrected whenever
-poe.ninja matches it. Only GGG's current softcore trade challenge league counts as
-current (the league name the League page shows, section 13); its Hardcore and SSF
-versions, Standard and older leagues fold under **Past leagues**, still openable. A
-character whose league isn't known yet counts as current.
+poe.ninja matches it (not on a refused match). Only the current softcore trade challenge
+league counts as current; its Hardcore and SSF versions, Standard, private and event
+leagues, and older leagues fold under **Past leagues**, still openable. A character whose
+league isn't known yet counts as current.
+
+**Which league is current:** GGG's league list (the trade site's, in `gamedata`) is just
+names and realms, with no type (`web/src/components/Gear/data.ts:42-44`); today's code
+assumes the first entry is the challenge league (`:46`). The plan's rule:
+
+- the first `pc` entry that isn't `Standard` or `Hardcore`, doesn't start with the word
+  `Hardcore`, `SSF` or `Ruthless`, and isn't a private league (`(PL` in its name)
+- compared with a character's league name ignoring case (poe.ninja spells leagues its own
+  way in addresses, `ninja-character.rs:123-126`)
+- if `season` holds a name, that wins (for when an event league is listed first)
+- between leagues, with no such entry, nothing folds
+- the engine view refreshes `gamedata` when it starts, rather than waiting out the exe's
+  12-hour cache (`log-api/src/web_data.rs:17`), so a new league's characters don't fold
+  at launch
+
+The League page's league name (section 13) uses the same rule.
 
 Until a new character's row exists, the engine view keeps its progress in its own
 storage (section 7). Only the engine view following a log writes position and ticks from
@@ -838,7 +861,8 @@ built into the exe (`log-api/src/server.rs:29`).
 | Removing a member | Delete their account; everything they own cascades |
 | What friends share | The Characters section (every member's characters, progress and poe.ninja builds), the League page; guide builds are private |
 | Characters from no exe | Members can pick characters from their poe.ninja account's list in the web app |
-| Past leagues on Characters | Only the softcore trade challenge league counts as current; its Hardcore and SSF versions, Standard and older leagues fold under **Past leagues** per member, still openable; an unknown league counts as current |
+| Past leagues on Characters | Only the softcore trade challenge league counts as current; its Hardcore and SSF versions, Standard, private and event leagues, and older leagues fold under **Past leagues** per member, still openable; an unknown league counts as current; between leagues nothing folds |
+| Picking the current league | First `pc` league in GGG's list that isn't Standard, Hardcore, a Hardcore, SSF or Ruthless variant, or a private league; a hand-set name in `season` wins |
 | Remove | On any of the owner's characters, the current one included; it stays off the list until it next becomes current |
 | Reused character names | A new level-2 start under a name with progress resets that character; poe.ninja's old build isn't reattached; a poe.ninja-picked character of that name just becomes current |
 | Characters list | A section of the League page, separate from reference builds: every member with every character they've played, the current one marked and first; each with its progress and its poe.ninja build (matched by name); friends view a build read-only, copy its code, compare it, and see its trade searches; the owner can **Remove** a character, and it comes back when it next becomes current; only that player updates them (engine view, else one tab): the current character every 3 minutes, others when Lioneye starts; otherwise they show when they were **Updated**; characters without a poe.ninja build show progress and why (not listed yet, private profile, no account set, poe.ninja unreachable) |
@@ -1050,6 +1074,10 @@ built into the exe (`log-api/src/server.rs:29`).
      when poe.ninja stops returning it
    - a name in two leagues picks poe.ninja's current one, then the highest level
    - **Remove** hides a character, and making it current puts it back
+   - the current league: picked by the rule in section 3 from a sample league list
+     (challenge league, its Hardcore, SSF and Ruthless versions, Standard, a private
+     league, an event league listed first with a `season` name set); with no challenge
+     league in the list, nothing folds
 5. **The new exe:** on `web`, rename the release file to `lioneye-web.zip` and use the
    `web-v*` tag prefix (section 10); remove the bundled PoB; system-browser sign-in; the
    engine view in hidden WebView2 with the host bridge and resume-from-position;
@@ -1067,7 +1095,9 @@ built into the exe (`log-api/src/server.rs:29`).
    - a new level-2 character in The Twilight Strand creates its rows and becomes current;
      a party member's level-up creates nothing
    - a new character under an existing name resets that character's progress, build and
-     league, and poe.ninja's old build for that name isn't reattached
+     league, and poe.ninja's old build for that name isn't reattached (a match equal to the
+     kept league part and version is refused and changes nothing); the new character's
+     own build is stored once poe.ninja lists it
    - a character picked from poe.ninja, then started in the game, becomes current without
      losing its build
    - a removed character stays removed while it's played, and comes back when it next
@@ -1149,9 +1179,10 @@ then newest. Members can see who voted; the count is worked out when the page lo
   function's allowlist.
 
 **Leagues:** the page isn't split by league. Its content mostly carries over from league
-to league. The league name it shows is GGG's current league, from the trade site's league
-list the exes upload (`gamedata`); a league change only updates the name, never hides
-entries. Before each league starts, Andy has Claude review the page for what needs
+to league. The league name it shows is the current challenge league, picked from the
+trade site's league list the exes upload (`gamedata`) by the rule in section 3, or Andy's
+hand-set name in `season`; between leagues it shows none. A league change only updates
+the name, never hides entries. Before each league starts, Andy has Claude review the page for what needs
 changing, for example:
 
 - trade links copied from the trade site, which keep their old league
