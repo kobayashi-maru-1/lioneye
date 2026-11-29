@@ -127,7 +127,7 @@ revoked from `anon` and `public` unless it's meant for them.
 | `profiles` | Display name | Members | The person |
 | `settings` | Private per-person settings (PoE account name, live character, current character, layout) | The person | The person |
 | `builds` | Title, notes, owner, current version | Members | Members edit title and notes; the owner can't be changed (trigger); the current version changes only through `finish_version()`; the owner and admins delete |
-| `versions` | A shared build's current version, plus one more while it calculates; or a League page PoB entry's frozen copy (section 13). The PoB code (size-capped), a hash of it, who made it (empty if they were removed) | Members | Members add rows; who made it is set from the signed-in person and can't be changed |
+| `versions` | Belongs to exactly one owner: a shared build (its current version, plus one more while it calculates) or a League page PoB entry (its frozen copy, section 13). The PoB code (size-capped), a hash of it, who made it (empty if they were removed) | Members | Build versions: members add rows. Entry versions: only `add_league_entry()` and `edit_league_entry()` create them. Who made it is set from the signed-in person and can't be changed |
 | `results` | PoB results per version, loadout and skill pick (size-capped): stats, tree extras, Build health, and the engine revision that made them. The skill pick is everything today's pick holds (`log-api/src/pob.rs:44-56`): skill id, socket group label and position, skill position, part, minion and minion skill. Config changes, Compare and poe.ninja live characters are calculated on the spot and never stored | Members | Members, insert only: the first result stored for a version, loadout, skill pick and engine revision stands. The build's owner and admins can delete a version's results (**Recalculate**) |
 | `searches` | Saved trade searches per build or on their own | Members | Members |
 | `progress` | One row per person and character: ticked steps, position, route options, chosen build and loadout, set picks, act, zone, level, a reset counter, a row version and the route's data version | Members | The person, only through `apply_progress()` (below) |
@@ -153,12 +153,21 @@ pick (so if the importer's browser closes early, the next viewer carries on and 
 it). Until then friends keep the old version's numbers; a brand-new build shows the
 pending results as they land. It makes the version current and deletes the old version
 and its results, even when someone else made them. A pending version replaced by a newer
-save goes the same way.
+save goes the same way. A **pending** version is one that belongs to a build and isn't
+its current version.
+
+**League page PoB entries never go through `finish_version()`.** An entry's frozen
+version is created by `add_league_entry()` from the entry's code, so it can never be a
+build's version. Its results are calculated and stored like any version's, and the card
+shows PoB's saved stats until they land. Changing an entry's code in
+`edit_league_entry()` creates a new frozen version and deletes the old one and its
+results. Deleting an entry deletes its version, results and votes with it.
 
 **Clean-up happens inside these functions,** not on a schedule (the project pauses
-between leagues anyway): `finish_version()` and imports also drop pending versions
+between leagues anyway): `finish_version()` and imports also drop pending build versions
 older than about 30 minutes, builds left with no version, and results from an older
-engine revision where results from the current one exist.
+engine revision where results from the current one exist. Entry versions are never
+pending, so clean-up leaves them alone.
 
 **Progress changes go through one function, `apply_progress()`,** as separate
 operations: tick, untick, move position, set route options, pick a set, reset. Each
@@ -474,11 +483,13 @@ makes no new version. Saves that arrive while a version is still calculating rep
 raises the revision, including a bridge fix, so a deploy that stored wrong results is
 cleared by the next fix. A tab still running older code (not yet reloaded) sees newer
 results as current, uses them, and never stores over them.
-The build's owner and admins also have **Recalculate**, which deletes the version's
-results so they're calculated again.
+The build's (or League page entry's) owner and admins also have **Recalculate**, which
+deletes the version's results so they're calculated again.
 
-**Size:** only the latest version is kept, but every loadout, skill, part and minion is
-stored. Step 1 measures a large build's total to confirm the free 500 MB fits the group.
+**Size:** only the latest version of each build is kept, but every loadout, skill, part
+and minion is stored, and each League page PoB entry adds one frozen version with all of
+its results. Step 1 measures a large build's total to confirm the free 500 MB fits the
+group's builds and entries.
 
 ## 7. The engine view, progress and the bar
 
@@ -722,7 +733,7 @@ built into the exe (`log-api/src/server.rs:29`).
 | Timing targets | Binding for Edge, Chrome and the engine view; Firefox only has to work |
 | PCs per person | One at a time; starting Lioneye on a second PC takes over |
 | Stored results | Stored and reused, tagged with the engine revision; the first stored result per revision stands; owner and admin **Recalculate** |
-| Versions kept | Latest only (plus one while calculating); a version becomes current once every loadout and skill pick is calculated |
+| Versions kept | Per build: latest only (plus one while calculating); a version becomes current once every loadout and skill pick is calculated. Per League page PoB entry: one frozen version |
 | What's calculated | Everything up front: every loadout and skill pick |
 | Outdated | When the engine revision goes up (any change to the PoB package, the bridge, the worker or the result format); recalculated by the next browser on the current revision that opens it |
 | Progress and the bar with no tab open | The exe runs the live web app hidden in WebView2 (the engine view); nothing ported |
@@ -909,6 +920,8 @@ built into the exe (`log-api/src/server.rs:29`).
    - one vote per member, and nobody can read who voted
    - every imported card opens, and no imported build carries a `Unique ID:` line
    - a removed member's entries and votes go, and counts update
+   - deleting a PoB entry deletes its frozen version and results; an entry's version
+     survives `finish_version()` and clean-up runs on other builds
 5. **The new exe:** first rename the release file on `main` to `lioneye-web.zip`, so a
    stray `v*` tag on `main` can't publish a web-era exe under the old name. It's named
    in `desktop.yml`, `tools/sign-release/sign-draft.ps1`, the signing tool
