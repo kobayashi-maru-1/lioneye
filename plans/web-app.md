@@ -1,6 +1,6 @@
 # Web app: Lioneye in the browser, with friends
 
-Lioneye becomes a private web app at quadtens.com (Vercel and Supabase) that runs in each
+Lioneye becomes a private web app at lioneye.dev (Vercel and Supabase) that runs in each
 person's normal browser. Only approved Google accounts can use it. Friends see each
 other's characters, builds and campaign progress, and share atlas trees, trade searches,
 reference builds and more on the League page. Path of Building (PoB) calculations run in
@@ -18,11 +18,13 @@ database (section 12, step 4).
 
 ## 1. Decisions
 
-- **Hosting:** the existing QuadTens Vercel project and QuadTens Supabase project
-  (kobayashi-maru-1's accounts, free tiers). QuadTens is retired; its app and data aren't
-  kept. They're replaced first by the step 1 tests, then by the web app. The All-in Blind
-  league app is not touched.
-- **Address:** quadtens.com, which already points at the Vercel project.
+- **Hosting:** a new `lioneye` Vercel project and a new `lioneye` Supabase project
+  (kobayashi-maru-1's accounts, free tiers). QuadTens is retired: its Vercel project and
+  Supabase project are deleted, and their app and data aren't kept; deleting the
+  Supabase project frees the free slot the new one uses. The All-in Blind league app is
+  not touched.
+- **Address:** lioneye.dev (registered at Cloudflare; its DNS points at Vercel). It's
+  also the name of the GGG OAuth client request.
 - **Clean cutover:** a new exe made for the web app, downloaded separately. It has no
   visible local guide and requires sign-in. Current exes aren't updated into it; they
   stay on their last version and keep working as today. Everyone starts fresh: no
@@ -63,7 +65,7 @@ database (section 12, step 4).
   build, with Lioneye's PoB bridge (section 6). Not pob-web's full runtime, which needs
   site-wide isolation headers. Imports, pasted codes, Config, Compare and poe.ninja
   characters work for every member, with or without the exe. The exe has no PoB of its
-  own. PoB's files are served from quadtens.com itself. Results are stored in a cache
+  own. PoB's files are served from lioneye.dev itself. Results are stored in a cache
   keyed by the PoB code's fingerprint and the engine revision, so a build already
   calculated opens at once, identical codes share results, and any engine change
   recalculates. The default loadout and main skill are calculated up front; other
@@ -132,11 +134,11 @@ database (section 12, step 4).
 
 | Part | Runs on | Does |
 |---|---|---|
-| Web app | Vercel (quadtens.com) | The guide, Characters, trade lists, compare, settings, the League page and atlas planner. The existing `web/` app (React + Vite), deployed as static files from the `web` branch. Not ported to Next.js, so upstream merges stay easy. The static files are public; all content comes from the database after sign-in |
-| PoB worker | Each browser and each engine view | A headless Web Worker running PoB Community on Lua 5.2 WebAssembly with Lioneye's PoB bridge (`log-api/src/pob-host.lua`). The worker script ships with the web app; its small WebAssembly runtime and PoB's files are served from quadtens.com and cached by the browser (today's whole PoB bundle is 5.3 MB zipped, 46 MB unpacked, `log-api/pob/pob.zip`). Unloaded when idle |
+| Web app | Vercel (lioneye.dev) | The guide, Characters, trade lists, compare, settings, the League page and atlas planner. The existing `web/` app (React + Vite), deployed as static files from the `web` branch. Not ported to Next.js, so upstream merges stay easy. The static files are public; all content comes from the database after sign-in |
+| PoB worker | Each browser and each engine view | A headless Web Worker running PoB Community on Lua 5.2 WebAssembly with Lioneye's PoB bridge (`log-api/src/pob-host.lua`). The worker script ships with the web app; its small WebAssembly runtime and PoB's files are served from lioneye.dev and cached by the browser (today's whole PoB bundle is 5.3 MB zipped, 46 MB unpacked, `log-api/pob/pob.zip`). Unloaded when idle |
 | One Vercel function | Vercel | Fetches what the browser can't (the sites don't allow it): build links (pobb.in, pastebin, poe.ninja, maxroll, poedb, rentry), poe.ninja characters (list, change check, PoB export) and poe.ninja's unique art lists (today `log-api/src/web_data.rs:20-27`), cached. An allowlist per host and path, and redirects off the allowlist are refused; today's upstream proxy is open (`web/src/utility/index.tsx:161`). Members only: each call checks the Supabase sign-in and `is_member()`. A User-Agent naming Lioneye. Responses up to 4.5 MB (<https://vercel.com/docs/functions/limitations>). Never GGG's sites |
 | Browser direct | Each browser | RePoE data (its host already allows browsers; `base_items.json` is 8.3 MB, over the function cap) and anything else whose host allows it |
-| Database, sign-in, live channels | Supabase (QuadTens project) | Google sign-in, tables (section 3), private live channels (section 7) |
+| Database, sign-in, live channels | Supabase (`lioneye` project) | Google sign-in, tables (section 3), private live channels (section 7) |
 | Exe | Each person's PC | Reads Client.txt; hosts the engine view and passes it log lines; the in-game bar (fed by the engine view); `lioneye://` actions (section 5); tray items for local-only settings (game log, poe.ninja sign-in); the PoB file watch; opening desktop PoB; the signed-in poe.ninja re-read on level-up; GGG's trade data lists; updates; the system-browser sign-in. Serves `127.0.0.1:6754` for the in-game bar's page and assets (`overlay.html`) and the sign-in return address. No PoB, no visible guide |
 
 **Why GGG's data stays on the exe:** the trade site's `/api/trade/data/*` lists are
@@ -356,7 +358,7 @@ WebView2, and RFC 8252 says desktop apps must use the system browser. So:
    sign-in). They're usually already signed in, so it's one click.
 2. Supabase returns to the exe. Supabase's docs show `localhost` patterns, not
    `127.0.0.1` (<https://supabase.com/docs/guides/auth/redirect-urls>), and an address
-   not on the list sends the code to quadtens.com instead. Step 1 tries
+   not on the list sends the code to lioneye.dev instead. Step 1 tries
    `http://127.0.0.1:6754/...` first (RFC 8252 prefers the IP address), then
    `http://localhost:6754/...`. No custom-scheme return (`lioneye://`): any program on
    the PC can register a scheme, which is why RFC 8252 prefers loopback. Google's
@@ -383,10 +385,10 @@ This is the standard for desktop apps signing in through a browser (RFC 8252: sy
 browser, loopback return, PKCE), the same as GitHub's `gh`, Azure's `az` and Google's
 `gcloud`.
 
-**The engine view:** the WebView2 window only loads `https://quadtens.com`; every other
+**The engine view:** the WebView2 window only loads `https://lioneye.dev`; every other
 navigation and every popup is blocked (wry's navigation and new-window handlers, as the
 bar and the poe.ninja window use today). The exe accepts a bridge message only when its
-source is exactly `https://quadtens.com`. Section 7 lists every message the bridge
+source is exactly `https://lioneye.dev`. Section 7 lists every message the bridge
 carries. No file dialogs, file writes or program launches are started over the bridge,
 except one fixed "open the guide at panel X" message (section 5); the rest stay
 `lioneye://` actions with their checks.
@@ -442,7 +444,7 @@ guide (`main.rs:331-336`). So:
   PoB opening, the confirm); the page doesn't get an answer back.
 
 The browser itself may ask "Open Lioneye?" every time unless the person ticks "Always
-allow" for quadtens.com; step 1 checks Edge and Chrome.
+allow" for lioneye.dev; step 1 checks Edge and Chrome.
 
 | Link | What the exe does |
 |---|---|
@@ -458,7 +460,7 @@ function (section 2), so they need no link either.
 - **A bar button with no guide tab open:** today the exe counts open guides itself
   (`log-api/src/server.rs:229-236`); now only the engine view knows whether a tab is open.
   It sends one fixed bridge message, "open the guide at panel X" (a panel name, never an
-  address), and the exe opens quadtens.com at that panel in the default browser. This is
+  address), and the exe opens lioneye.dev at that panel in the default browser. This is
   the one program launch the bridge can ask for.
 - **Updates and the update check** stay in the exe and the tray; nothing in the web app
   starts an install.
@@ -553,7 +555,7 @@ Lioneye writes its own small C host and build target, the **runtime**:
   `fetch-pob.ps1`, from a shared file list (section 10).
 - **Loading:** the worker script is part of the web app's own bundle (browsers only start
   workers from the page's own site). It loads in the background when a page needs
-  numbers, fetches the runtime and PoB's files from quadtens.com (cached by the browser),
+  numbers, fetches the runtime and PoB's files from lioneye.dev (cached by the browser),
   and unloads after about 10 minutes idle, as the exe's PoB does today
   (`log-api/src/pob.rs:34-37`).
 
@@ -606,7 +608,7 @@ With no guide open, the bar freezes, and level-ups and boss kills are lost
 (`log-api/src/watcher.rs:198` drops lines no page is listening for).
 
 **The engine view** keeps that exact code running with no tab open: the exe hosts the
-live web app from quadtens.com in a hidden WebView2 window (the Edge engine built into
+live web app from lioneye.dev in a hidden WebView2 window (the Edge engine built into
 Windows 10 and 11).
 
 - **Same code as the site,** so routes built per build (bandit, league options, edited
@@ -632,7 +634,7 @@ Windows 10 and 11).
   there (`state/route.ts:353`); neither is needed for progress or tooltips, and step 1
   checks.
 - **The host bridge** (WebView2's message channel, local to the PC; no cloud). The exe
-  accepts messages only from `https://quadtens.com`. Every message it carries:
+  accepts messages only from `https://lioneye.dev`. Every message it carries:
   - **exe → engine view:** log lines, each with its position in Client.txt and the
     file's fingerprint (chat already filtered, `log-api/src/watcher.rs`), character info, followed-file contents, GGG
     trade data, the session at sign-in, stored session data, the current link token,
@@ -706,7 +708,7 @@ id, Lioneye version and the current link token (section 5). The web app uses thi
 - **Supabase down or paused:** the engine view keeps progress and the bar going, keeps
   its operations in its own storage, and sends them when the connection returns; the
   reset counter discards any that a reset made meanwhile.
-- **quadtens.com unreachable when the exe starts:** Vercel tells browsers not to reuse
+- **lioneye.dev unreachable when the exe starts:** Vercel tells browsers not to reuse
   pages without checking (`max-age=0, must-revalidate`), so the engine view can't start
   from cache. The bar shows its empty state; once the site is reachable, the engine view
   resumes from its last position in Client.txt.
@@ -721,8 +723,8 @@ id, Lioneye version and the current link token (section 5). The web app uses thi
   by Vercel as static files and cached by browsers, well within Hobby's transfer
   allowance for a friends group.
 - **Supabase Free:**
-  - two active free projects across all of Andy's organizations; the All-in Blind league
-    app and QuadTens use both, so step 1 runs in QuadTens itself
+  - two active free projects across all of Andy's organizations: the All-in Blind league
+    app and Lioneye (QuadTens' project is deleted to make room)
   - pauses after 7 days with no activity. Between leagues Andy restores it in the
     dashboard; a paused project can be restored for a year
     (<https://supabase.com/docs/guides/platform/free-project-pausing>)
@@ -732,7 +734,7 @@ id, Lioneye version and the current link token (section 5). The web app uses thi
     far below the cap.
 - **Google sign-in:** the existing Google OAuth client can be reused; Google keeps only
   Supabase's callback as its return address. Supabase's site address becomes
-  `https://quadtens.com`.
+  `https://lioneye.dev`.
 
 ## 9. The cutover
 
@@ -825,7 +827,7 @@ built into the exe (`log-api/src/server.rs:29`).
   - the runtime is built by a CI workflow (Emscripten) when the Lua fork or C host
     changes, and committed to the repo with its checksum (about 1 MB, rarely)
   - Vercel's build fetches PoB Community at the pinned commit and adds PoB's files and
-    the runtime to the static output, so both are served from quadtens.com itself.
+    the runtime to the static output, so both are served from lioneye.dev itself.
     `fetch-pob.ps1` is PowerShell and clones by tag (`log-api/fetch-pob.ps1:61`), and
     Vercel's build runs on Linux with no PowerShell, so the web build gets its own small
     script: `git fetch --depth 1 --filter=blob:none` of the pinned commit, then a sparse
@@ -902,7 +904,7 @@ built into the exe (`log-api/src/server.rs:29`).
 | League page trade links | Links with the search inside are unpacked (viewer's league and search type applied); links copied from the trade site are opened as pasted |
 | League page PoB entries | Static reference builds, separate from Characters and guide builds; **Use in my guide** copies one into the person's own guide builds |
 | League page and leagues | Not split by league; the name shown is GGG's current league; content carries over; Claude reviews it with Andy before each league |
-| Address | quadtens.com |
+| Address | lioneye.dev |
 | Branches | The web app and new exe on `web`, which Vercel deploys; `main` untouched until the cutover, then `web` becomes `main`; during step 1, the throwaway `web-proto` branch |
 | Deploys | Every change on `web` goes live; previews off |
 | Upstream merges | To `main`, then `main` merged into `web` |
@@ -910,26 +912,28 @@ built into the exe (`log-api/src/server.rs:29`).
 
 ## 12. Order of work
 
-1. **Prove the risky parts first,** in the QuadTens projects. Andy approved replacing
-   what's on QuadTens (Vercel and Supabase) with the tests; there's no free slot for a
-   separate project.
+1. **Prove the risky parts first,** in the new `lioneye` Vercel and Supabase projects
+   (QuadTens' projects are deleted first).
 
-   **Branches:** step 1's code lives on a throwaway `web-proto` branch, which is the
-   Vercel project's production branch for now, so prototype code never reaches `main` or
-   today's exe builds.
+   **Branches:** step 1's code lives on a throwaway `web-proto` branch (created from
+   GitHub's `main` on 2026-11-29), so prototype code never reaches `main` or today's exe
+   builds. `lioneye.dev` is assigned to the `web-proto` branch, and Vercel's "ignored
+   build step" skips every other branch, so pushes to `main` (League page updates) never
+   build.
 
    **Before starting:**
-   - **Vercel:** the QuadTens project pointed at the lioneye repo's `web-proto` branch.
-     It's set up for Next.js on Node 24 today; change it to framework preset Vite (or
-     Other), install at the repo root, output `web/dist`, Node 22 (as `desktop.yml`), a
-     build command that runs both seed steps the exe's workflow runs today
-     (`.github/workflows/desktop.yml:40-48`) and fetches PoB at the pin, and the Supabase
-     keys added. Preview deployments off now, so pushes to `main` (League page updates)
-     don't build previews. Make `quadtens.com` the primary domain and redirect
-     `www.quadtens.com` to it: today the opposite happens (`quadtens.com` answers 307 to
-     `www`), and the bridge's address check and Supabase's site address both expect
-     `https://quadtens.com`
-   - **Supabase** (QuadTens project): restored if paused; Google sign-in turned on;
+   - **GitHub:** the Vercel GitHub app given access to the `kobayashi-maru-1/lioneye`
+     repo (Andy, on GitHub)
+   - **Vercel:** a new `lioneye` project linked to the repo, with framework preset Other,
+     install `npm ci` at the repo root, a build command that runs both seed steps the exe's
+     workflow runs today (`.github/workflows/desktop.yml:40-48`), fetches PoB at the pin
+     and builds the web app, output `web/dist`, Node 22 (as `desktop.yml`), the ignored
+     build step above, and the Supabase keys added. `lioneye.dev` on the `web-proto`
+     branch, with `www.lioneye.dev` redirecting to it, since the bridge's address check
+     and Supabase's site address both expect `https://lioneye.dev`
+   - **Cloudflare DNS** for `lioneye.dev`: the records Vercel shows, set to "DNS only"
+     (not proxied), so Vercel can issue the certificate
+   - **Supabase** (new `lioneye` project, after deleting QuadTens'): Google sign-in turned on;
      `127.0.0.1` and `localhost` return addresses (with the wildcard) allowed, including
      the test exe's port; 10-minute tokens; the sign-up hook and a `members` table;
      Realtime public access off
@@ -963,7 +967,7 @@ built into the exe (`log-api/src/server.rs:29`).
      port
 
    **The engine view prototype** (thrown away in step 2):
-   - today's guide, deployed from `web-proto` to quadtens.com, with the exe's `/api`
+   - today's guide, deployed from `web-proto` to lioneye.dev, with the exe's `/api`
      endpoints it uses today replaced (`web/src/components/PobStats/index.tsx:41`,
      `components/Gear/data.ts:13`, `state/character.ts:40`), so Health, Gear and Loadout
      tooltips have data:
@@ -1010,10 +1014,10 @@ built into the exe (`log-api/src/server.rs:29`).
    | Browser PoB matches today's exe | On the same PoB version on both sides, the headless worker and today's exe produce the same full `host_stats` and `host_compare` output for 20+ builds: every numeric value (including numbers inside text) within 0.01% (or 1 for whole numbers), everything else identical or triaged as above. Builds cover every timeless jewel type (including Glorious Vanity and an Abyss jewel, with peak worker memory under about 1 GB), minions, triggers, cluster jewels, an older passive tree, and several loadouts each |
    | Browser timings | With the game running, in Edge, Chrome and the engine view: first result under about 5 seconds cold, each further calculation under about 300 ms; a large build's every loadout and skill pick measured for time and storage (under about 2 minutes and 2 MB). Firefox only has to work |
    | Timeless jewel data | The worker fetches a jewel's file on first use and caches it; a forced download failure stores nothing and retries |
-   | PoB on Vercel | CI builds the runtime and commits it with its checksum; Vercel's build fetches PoB by commit SHA (shallow, sparse, from the shared file list), checks the runtime's checksum and serves both from quadtens.com |
+   | PoB on Vercel | CI builds the runtime and commits it with its checksum; Vercel's build fetches PoB by commit SHA (shallow, sparse, from the shared file list), checks the runtime's checksum and serves both from lioneye.dev |
    | The engine view | The prototype runs hidden for a 3-hour session (the recorded session, then live play) with 10-minute sign-in tokens: no missed level-up or boss kill, the party member's level-up ignored, every bar tooltip (Campaign, Gems, Tree, Gear, Loadout, Health, Notes) updated within 2 seconds of each zone change or level-up with no tab open (within the calculation target plus 2 seconds when a level-up or zone change switches loadout), the sign-in keeps renewing; memory under about 1 GB with the PoB worker loaded and about 300 MB with it unloaded |
    | Live channel in the hidden engine view | Through the same 3 hours, a private channel with presence stays joined across every token renewal; a message sent from another session every few minutes arrives within about 5 seconds, none missed |
-   | Engine view resilience | A game restart while the exe runs (a fresh `LatestClient.txt`, read from its start), a deploy mid-session, a killed WebView2 renderer process, a killed WebView2 browser process (with progress operations queued) and a start with quadtens.com unreachable each lose no log line or queued operation once it's back: the engine view's stored position survives each, and it resumes from there. If the hidden view fails, a visible-but-unshown WebView2 window is tried before calling the engine view unreliable |
+   | Engine view resilience | A game restart while the exe runs (a fresh `LatestClient.txt`, read from its start), a deploy mid-session, a killed WebView2 renderer process, a killed WebView2 browser process (with progress operations queued) and a start with lioneye.dev unreachable each lose no log line or queued operation once it's back: the engine view's stored position survives each, and it resumes from there. If the hidden view fails, a visible-but-unshown WebView2 window is tried before calling the engine view unreliable |
    | Sign-in handoff | The system-browser PKCE sign-in (`127.0.0.1` or `localhost` return, wrong return value refused, path answers once) hands a session to the engine view |
    | Members' browsers | The web app and the PoB worker work in every browser the group uses (at least Edge, Chrome and Firefox) |
    | Sign-up hook, account-id binding | An unapproved Google account can't sign in; an approved one gets its account id bound to its `members` row by the after-create trigger, with the cascading link in place; a member who changes their email gains nothing |
@@ -1026,11 +1030,11 @@ built into the exe (`log-api/src/server.rs:29`).
    **Go or stop:** Andy reviews the results and decides whether to build the web app. If
    browser PoB can't match today's exe or meet the timings, or the engine view isn't
    reliable, the project stops and everyone stays on the current exe.
-2. **Empty QuadTens again:** clear the Vercel project, and in Supabase delete the tables,
+2. **Empty the projects again:** clear the Vercel project, and in Supabase delete the tables,
    access rules, functions and every account left from step 1. Map the saved settings
    (section 9). Delete the `web-proto` branch, create the `web` branch from `main`, and
    point Vercel's production branch at `web`. `main` and GitHub Pages need no change.
-3. **Web app, no exe:** on `web`, deploy `web/` to quadtens.com, Google sign-in, the
+3. **Web app, no exe:** on `web`, deploy `web/` to lioneye.dev, Google sign-in, the
    members check, tables and row rules with the account cascades, the storage fixes, the
    Vercel function, **New version**, the PoB worker with the results cache, and guide
    builds. **Gate:**
@@ -1085,7 +1089,7 @@ built into the exe (`log-api/src/server.rs:29`).
    the rate limit and the Save to PoB confirm; the file watch feeding the engine view;
    install on start; the minimum version check; trade data. **Gate:**
    - every `lioneye://` link, opened from a page on another site, does nothing
-   - the engine view refuses to navigate anywhere but quadtens.com
+   - the engine view refuses to navigate anywhere but lioneye.dev
    - a `web-v*` release published as not latest leaves today's exe updating from `v*`
      releases and the README's download link working; the new exe finds and installs its
      own `web-v*` release
