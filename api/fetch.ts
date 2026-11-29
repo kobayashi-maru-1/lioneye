@@ -129,7 +129,33 @@ async function readBody(response: Response, stream: boolean): Promise<ArrayBuffe
 	return out.buffer as ArrayBuffer;
 }
 
+// One log line per request (Vercel's runtime logs): what was asked, the answer and whose
+// it was, and for a site's refusal its first words (a Cloudflare challenge shows there).
+// Never the token.
 export async function GET(request: Request): Promise<Response> {
+	const started = Date.now();
+	const response = await handle(request);
+	let target = "?";
+	try {
+		const url = new URL(new URL(request.url).searchParams.get("url") ?? "");
+		target = `${url.host}${url.pathname}${url.search}`;
+	} catch {
+		// Not a link: logged as "?".
+	}
+	const from = response.headers.get("x-lioneye-from");
+	let note = "";
+	if (response.status !== 200) {
+		const text = await response
+			.clone()
+			.text()
+			.catch(() => "");
+		note = ` | ${text.replace(/\s+/g, " ").slice(0, 160)}`;
+	}
+	console.log(`fetch ${response.status} ${from} ${Date.now() - started}ms ${target}${note}`);
+	return response;
+}
+
+async function handle(request: Request): Promise<Response> {
 	const token = /^Bearer (.+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
 	if (!token) return answer(401, "Not signed in");
 	try {
