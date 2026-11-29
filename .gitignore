@@ -31,3 +31,6 @@ dist-atlas
 /exile-leveling.exe
 /tools/sign-release/target/
 
+
+# PoB runtime build cache (CI)
+.emcache/

@@ -1,0 +1,75 @@
+# Builds Lioneye's PoB runtime (pob-runtime/): pob-web's Lua 5.2 fork, lua-utf8, zlib and
+# a small C host, compiled to WebAssembly with a pinned Emscripten image, then runs the
+# smoke test. Step 1 of plans/web-app.md (web-proto branch only, for now).
+# Actions and the Emscripten image are pinned (commit SHAs, image digest).
+name: PoB runtime
+
+on:
+  push:
+    branches: [web-proto]
+    paths:
+      - "pob-runtime/**"
+      - ".github/workflows/pob-runtime.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # pob-web's Lua 5.2 fork: LuaJIT compound assignment and table sizing.
+      LUA_COMMIT: afbf5f5b136e2a2d27db066dfac2fc3551618018
+      # lua-utf8 at the commit pob-web pins.
+      UTF8_COMMIT: f36cc914ae9015cd3045987abadd83bbcfae98f0
+      # Path of Building Community v2.69.0.
+      POB_COMMIT: 5606cc64fa9f15694e69001a52b90aa968d01a86
+      # emscripten/emsdk:6.0.13
+      EMSDK_IMAGE: emscripten/emsdk@sha256:fb7864e398acfda863dfcea78b8bc8adad359fa60c6a0bbeb845931de64aa68a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: atty303/lua
+          ref: ${{ env.LUA_COMMIT }}
+          path: vendor/lua
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: starwing/luautf8
+          ref: ${{ env.UTF8_COMMIT }}
+          path: vendor/luautf8
+          persist-credentials: false
+
+      - name: Build the runtime
+        run: >
+          docker run --rm -u "$(id -u):$(id -g)"
+          -e EM_CACHE=/src/.emcache -e HOME=/tmp
+          -v "$PWD":/src -w /src "$EMSDK_IMAGE"
+          bash pob-runtime/build.sh vendor/lua vendor/luautf8 pob-runtime/dist
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Get PoB's dkjson for the smoke test
+        run: >
+          curl -fsSL -o pob-runtime/dist/dkjson.lua
+          "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/$POB_COMMIT/runtime/lua/dkjson.lua"
+
+      - name: Smoke test
+        run: node pob-runtime/smoke-test.mjs pob-runtime/dist
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pob-runtime
+          path: |
+            pob-runtime/dist/pob-runtime.mjs
+            pob-runtime/dist/pob-runtime.wasm
+            pob-runtime/dist/boot.lua
+            pob-runtime/dist/SHA256SUMS
