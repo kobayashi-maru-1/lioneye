@@ -1,0 +1,90 @@
+// The PoB worker's loader (plans/web-app.md section 6): starts worker.ts when a page needs
+// numbers, queues calls to it, and unloads it after IDLE_MS with nothing to do, as the exe's
+// PoB does today (log-api/src/pob.rs). A worker that crashes fails its pending calls; the
+// next call starts a new one.
+
+import type { Call, Info, Reply } from "./worker";
+
+export type Answer = { json: string; ms: number; info: Info };
+
+const IDLE_MS = 10 * 60 * 1000;
+
+type Pending = { resolve(answer: Answer): void; reject(error: Error): void };
+
+export class PobEngine {
+	private worker: Worker | undefined;
+	private nextId = 1;
+	private readonly pending = new Map<number, Pending>();
+	private idle: ReturnType<typeof setTimeout> | undefined;
+	private readonly idleMs: number;
+
+	constructor(idleMs = IDLE_MS) {
+		this.idleMs = idleMs;
+	}
+
+	/** Starts PoB without calculating anything (the cold start, on its own). */
+	warm(): Promise<Answer> {
+		return this.call("warm", []);
+	}
+
+	/** The bridge's stats for a build (host_stats): the default loadout and skill without a loadout. */
+	stats(xml: string, loadout?: string | null): Promise<Answer> {
+		return this.call("host_stats", [xml, loadout ?? null, null, null, null, null, null, null, null]);
+	}
+
+	/** The bridge's Compare answer for a build (host_compare). */
+	compare(xml: string, loadout: string | null, full: boolean): Promise<Answer> {
+		return this.call("host_compare", [xml, loadout, full, null, null, null, null, null, null, null]);
+	}
+
+	/** Stops the worker now if nothing is waiting on it. */
+	unload(): void {
+		if (this.pending.size > 0) return;
+		clearTimeout(this.idle);
+		this.worker?.terminate();
+		this.worker = undefined;
+	}
+
+	private call(fn: string, args: unknown[]): Promise<Answer> {
+		clearTimeout(this.idle);
+		const worker = this.start();
+		const id = this.nextId++;
+		return new Promise<Answer>((resolve, reject) => {
+			this.pending.set(id, { resolve, reject });
+			const message: Call = { id, fn, args };
+			worker.postMessage(message);
+		});
+	}
+
+	private start(): Worker {
+		if (this.worker) return this.worker;
+		const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+		worker.onmessage = (event: MessageEvent<Reply>) => {
+			const reply = event.data;
+			const waiting = this.pending.get(reply.id);
+			if (!waiting) return;
+			this.pending.delete(reply.id);
+			if (reply.ok) waiting.resolve({ json: reply.json, ms: reply.ms, info: reply.info });
+			else waiting.reject(new Error(reply.error));
+			this.arm();
+		};
+		worker.onerror = (event) => {
+			event.preventDefault();
+			this.fail(event.message || "PoB stopped");
+		};
+		this.worker = worker;
+		return worker;
+	}
+
+	private fail(message: string): void {
+		this.worker?.terminate();
+		this.worker = undefined;
+		for (const waiting of this.pending.values()) waiting.reject(new Error(message));
+		this.pending.clear();
+	}
+
+	private arm(): void {
+		clearTimeout(this.idle);
+		if (this.pending.size === 0) this.idle = setTimeout(() => this.unload(), this.idleMs);
+	}
+}

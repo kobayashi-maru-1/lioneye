@@ -34,3 +34,8 @@ dist-atlas
 
 # PoB runtime build cache (CI)
 .emcache/
+
+# PoB files the Vercel build packs into the site (pob-runtime/vercel-build.sh)
+/web/public/pob/pin.json
+/web/public/pob/*.bin
+/web/public/pob/samples/

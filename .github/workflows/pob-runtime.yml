@@ -15,6 +15,10 @@ on:
       - "log-api/src/pob.rs"
       - "log-api/fetch-pob.ps1"
       - "log-api/build.rs"
+      - "web/src/pob/**"
+      - "web/pob-test.html"
+      - "web/public/pob/**"
+      - "web/vite.config.ts"
       - ".github/workflows/pob-runtime.yml"
   workflow_dispatch:
 
@@ -29,14 +33,16 @@ jobs:
       LUA_COMMIT: afbf5f5b136e2a2d27db066dfac2fc3551618018
       # lua-utf8 at the commit pob-web pins.
       UTF8_COMMIT: f36cc914ae9015cd3045987abadd83bbcfae98f0
-      # Path of Building Community v2.69.0.
-      POB_COMMIT: 5606cc64fa9f15694e69001a52b90aa968d01a86
       # emscripten/emsdk:6.0.13
       EMSDK_IMAGE: emscripten/emsdk@sha256:fb7864e398acfda863dfcea78b8bc8adad359fa60c6a0bbeb845931de64aa68a
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      # The PoB pin (tag and commit) lives in pob-runtime/pin.json, for CI and Vercel alike.
+      - name: Read the PoB pin
+        run: echo "POB_COMMIT=$(jq -r .commit pob-runtime/pin.json)" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -58,6 +64,10 @@ jobs:
           -e EM_CACHE=/src/.emcache -e HOME=/tmp
           -v "$PWD":/src -w /src "$EMSDK_IMAGE"
           bash pob-runtime/build.sh vendor/lua vendor/luautf8 pob-runtime/dist
+
+      # The site serves the runtime committed in web/public/pob/runtime; it must be this build.
+      - name: Committed runtime is this build
+        run: diff pob-runtime/dist/SHA256SUMS web/public/pob/runtime/SHA256SUMS
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -105,12 +115,14 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_TERM_COLOR: always
-      # Must be the release at the build job's POB_COMMIT.
-      POB_TAG: v2.69.0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      # The release at the build job's commit (pob-runtime/pin.json), for build.rs.
+      - name: Read the PoB pin
+        run: '"POB_TAG=$((Get-Content pob-runtime/pin.json -Raw | ConvertFrom-Json).tag)" >> $env:GITHUB_ENV'
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -154,3 +166,44 @@ jobs:
         with:
           name: pob-exe-results
           path: parity/exe
+
+  # The PoB worker in real browsers: the site built as Vercel builds it, served by Vite's
+  # preview, and /pob-test.html?auto run in headless Chromium and Firefox.
+  browsers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Build the site
+        run: bash pob-runtime/vercel-build.sh
+
+      # Playwright in its own folder, so the repo's packages don't change.
+      - name: Install Playwright
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          cp pob-runtime/browser-test.mjs "$RUNNER_TEMP/pw/"
+          cd "$RUNNER_TEMP/pw"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.49.1
+          npx playwright install --with-deps chromium firefox
+
+      - name: Serve the site
+        run: |
+          (cd web && npx vite preview --port 4173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &)
+          for i in $(seq 1 30); do curl -fs http://localhost:4173/pob-test.html > /dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/preview.log"
+          exit 1
+
+      - name: PoB worker in Chromium and Firefox
+        timeout-minutes: 30
+        run: node "$RUNNER_TEMP/pw/browser-test.mjs" http://localhost:4173

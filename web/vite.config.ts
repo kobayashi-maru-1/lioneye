@@ -4,13 +4,20 @@ import { defineConfig } from "vite";
 // https://vitejs.dev/config/
 // Builds the copy that lioneye.exe serves, from the root: the guide (index.html) and the
 // in-game bar (overlay.html). No service worker, so a new exe always shows its own UI.
-export default defineConfig({
+// The web build (not --mode desktop) adds the step 1 PoB worker test page (pob-test.html).
+export default defineConfig(({ mode }) => ({
   base: "/",
   build: {
     rollupOptions: {
-      input: { main: "index.html", overlay: "overlay.html" },
+      input: {
+        main: "index.html",
+        overlay: "overlay.html",
+        ...(mode === "desktop" ? {} : { pobTest: "pob-test.html" }),
+      },
     },
   },
+  // The PoB worker is a module worker: it imports the runtime from /pob/runtime/ at run time.
+  worker: { format: "es" },
   // This PC only: through the proxy, another device would reach the exe as if it were the
   // guide on this PC (the PoB file requests trust that).
   server: {
@@ -21,4 +28,4 @@ export default defineConfig({
     },
   },
   plugins: [react()],
-});
+}));
