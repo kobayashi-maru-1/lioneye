@@ -72,8 +72,11 @@ if (init(POB, `${POB}/boot.lua`) !== 0) {
 
 // Compile every PoB Lua file first (as the exe's bundled_lua_compiles test does), so any
 // syntax Lua 5.2 can't read shows up with its file and line instead of as one load error.
+// lua/sha1/lua53_ops.lua is the sha1 library's Lua 5.3 version (5.3's bitwise operators);
+// on Lua 5.2 the library loads its bit32 version instead, so this file is never read.
+const NOT_FOR_52 = new Set([`${POB}/lua/sha1/lua53_ops.lua`]);
 const unreadable = [];
-for (const path of luaFiles) {
+for (const path of luaFiles.filter((p) => !NOT_FOR_52.has(p))) {
 	if (dostring(`local f, e = loadfile(${JSON.stringify(path)}) if not f then error(e, 0) end`) !== 0) {
 		unreadable.push(result());
 	}
