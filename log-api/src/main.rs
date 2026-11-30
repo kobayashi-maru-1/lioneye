@@ -77,7 +77,7 @@ struct Args {
     #[arg(long, hide = true)]
     after_update: Option<u32>,
     /// Step 1 prototype: run this web app address hidden in WebView2 (the engine view)
-    #[arg(long)]
+    #[arg(long, hide = true)]
     engine_view: Option<String>,
 }
 

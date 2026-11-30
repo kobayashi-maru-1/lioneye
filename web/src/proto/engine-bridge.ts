@@ -4,7 +4,7 @@
 // reaching 127.0.0.1. This stands in for it over WebView2's own message channel, carrying
 // the same text messages, so the guide's code doesn't change:
 // - page → exe (wry's window.ipc.postMessage): "ws-open", "ws-close", "ws:<text>", "log:<text>"
-// - exe → page: window.__lioneyeBridge.deliver(text)
+// - exe → page: window.__lioneyeBridge.deliver([text, ...]), once per exe tick
 // Anywhere else (a browser tab, the exe's own guide) nothing changes. Imported first.
 
 type Ipc = { postMessage(body: string): void };
@@ -42,11 +42,14 @@ function install(ipc: Ipc) {
       sockets.add(this);
       // A new session in the exe, with the messages a socket gets when it connects.
       ipc.postMessage("ws-open");
-      window.setTimeout(() => {
-        if (this.readyState !== 0) return;
-        this.readyState = 1;
-        this.fire("open", new Event("open"));
-      }, 0);
+      window.setTimeout(() => this.opened(), 0);
+    }
+
+    /** Open now (once): the exe's first messages may arrive before the timer runs. */
+    opened() {
+      if (this.readyState !== 0) return;
+      this.readyState = 1;
+      this.fire("open", new Event("open"));
     }
 
     send(data: string) {
@@ -81,11 +84,17 @@ function install(ipc: Ipc) {
   Object.assign(Socket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
   window.WebSocket = Socket;
 
-  (window as unknown as { __lioneyeBridge: { deliver(text: string): void } }).__lioneyeBridge = {
-    deliver(text: string) {
-      for (const socket of sockets) if (socket.readyState === 1) socket.deliver(text);
-    },
-  };
+  // The exe's messages since its last tick, in order.
+  (window as unknown as { __lioneyeBridge: { deliver(texts: string[]): void } }).__lioneyeBridge =
+    {
+      deliver(texts: string[]) {
+        for (const socket of sockets) {
+          socket.opened();
+          if (socket.readyState !== 1) continue;
+          for (const text of texts) socket.deliver(text);
+        }
+      },
+    };
 
   // The page's errors, in the exe's log (the window is never shown).
   window.addEventListener("error", (event) => ipc.postMessage(`log:${event.message}`));

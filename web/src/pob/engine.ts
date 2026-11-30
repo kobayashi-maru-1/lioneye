@@ -48,11 +48,24 @@ export class PobEngine {
 		this.worker = undefined;
 	}
 
-	/** A bridge function by name (host_stats, host_compare) with its arguments. */
-	call(fn: string, args: unknown[]): Promise<Answer> {
+	/**
+	 * A bridge function by name (host_stats, host_compare) with its arguments. `signal`:
+	 * aborted before PoB starts it, the worker skips it (it fails "Cancelled").
+	 */
+	call(fn: string, args: unknown[], signal?: AbortSignal): Promise<Answer> {
 		clearTimeout(this.idle);
 		const worker = this.start();
 		const id = this.nextId++;
+		signal?.addEventListener(
+			"abort",
+			() => {
+				if (this.worker === worker && this.pending.has(id)) {
+					const cancel: Call = { id: 0, fn: "cancel", args: [id] };
+					worker.postMessage(cancel);
+				}
+			},
+			{ once: true },
+		);
 		return new Promise<Answer>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
 			const message: Call = { id, fn, args };

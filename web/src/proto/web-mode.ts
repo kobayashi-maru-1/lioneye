@@ -33,6 +33,8 @@ async function accessToken(): Promise<string | null> {
     (module: { createClient(url: string, key: string, options: object): Client }) =>
       module.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { flowType: "pkce" } }),
   );
+  // A failed load (offline) is tried again next time, not kept.
+  client.catch(() => (client = undefined));
   const { data } = await (await client).auth.getSession();
   return data.session?.access_token ?? null;
 }
@@ -63,6 +65,8 @@ function passiveIds(tree: unknown): Record<string, number> {
       ids[passive.id] = passive.hash;
     }
   }
+  // Not RePoE's tree: fail (retried later), as the exe does.
+  if (Object.keys(ids).length === 0) throw new Error("RePoE's tree unreadable");
   return ids;
 }
 
@@ -121,10 +125,16 @@ async function worker(
 ): Promise<unknown> {
   engine ??= new PobEngine();
   const answer = engine
-    .call(fn, args)
+    .call(fn, args, signal)
     .catch((err: unknown) => {
+      // One line, as the exe gives it (log-api/src/pob.rs message()).
       const message = err instanceof Error ? err.message : String(err);
-      throw new Error(message.replace(/^\[keep\] /, ""));
+      const first =
+        message
+          .split("\n")
+          .map((line) => line.trim())
+          .find((line) => line !== "") ?? "PoB failed";
+      throw new Error(first.replace(/^\[keep\] /, "").replace(/^runtime error: /, ""));
     })
     .then((answer) => JSON.parse(answer.json) as unknown);
   // A call can't be stopped once PoB runs it; an aborted one's answer is dropped.

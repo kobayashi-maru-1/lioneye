@@ -470,12 +470,19 @@ pub async fn bridge_client(
     from_page: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
     let mut guide = false;
-    let page = Some(state.pob_links.page());
-    serve_client(Conn::Bridge { to_page, from_page }, &state, &mut guide, page).await;
-    if let Some(page) = page {
-        state.pob_links.closed(page);
-    }
+    // Not a page on this PC: no linked PoB file (and no file watch).
+    serve_client(Conn::Bridge { to_page, from_page }, &state, &mut guide, None).await;
     info!("Engine view disconnected");
+}
+
+/// What the engine view may send: the plan's bridge list (the bar's tooltips and settings,
+/// its presses passed back, jumps). Never the guide's saved data (your guide window keeps
+/// that), links to open, or files to watch.
+fn bridge_allowed(text: &str) -> bool {
+    text == "guide"
+        || ["overlay:", "tip:", "tick:", "tree:", "gems:", "gear:", "loadout:", "jump:"]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
 }
 
 /// A page's connection: its WebSocket, or the engine view's message channel.
@@ -594,6 +601,9 @@ async fn serve_client(
                 None => break,
                 Some(Some(text)) => {
                     let text = text.as_str();
+                    if socket.is_bridge() && !bridge_allowed(text) {
+                        continue;
+                    }
                     if text == "guide" && !*guide {
                         *guide = true;
                         // A bar button opened this guide: do the jump it asked for.

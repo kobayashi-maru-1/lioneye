@@ -298,8 +298,24 @@ async function handle(call: Call): Promise<void> {
 	scope.postMessage(reply);
 }
 
+/** Calls nobody waits for any more ("cancel", sent past the queue): skipped if not started. */
+const cancelled = new Set<number>();
+
 let queue: Promise<void> = Promise.resolve();
 scope.onmessage = (event) => {
 	const call = event.data;
-	queue = queue.then(() => handle(call)).catch(() => undefined);
+	if (call.fn === "cancel") {
+		cancelled.add(call.args[0] as number);
+		return;
+	}
+	queue = queue
+		.then(() => {
+			if (cancelled.delete(call.id)) {
+				scope.postMessage({ id: call.id, ok: false, error: "Cancelled", ms: 0, info: info() });
+				return;
+			}
+			// A cancel that came too late is forgotten with the call.
+			return handle(call).finally(() => cancelled.delete(call.id));
+		})
+		.catch(() => undefined);
 };

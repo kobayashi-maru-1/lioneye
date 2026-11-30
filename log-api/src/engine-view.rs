@@ -1,18 +1,19 @@
 //! Step 1 prototype (plans/web-app.md, "The engine view prototype"; thrown away in step 2):
 //! the live web app, hidden in WebView2, doing what an open guide page does today with no
-//! tab open. Started with `--engine-view <url>` (e.g. `https://lioneye.dev/guide.html`).
+//! tab open. Started with `--engine-view <url>` (e.g. `https://lioneye.dev/guide.html?own`).
 //!
-//! The page gets exactly the messages a guide page's socket gets (server.rs serve_client:
-//! log lines, status, the bar's settings and presses) and sends the same ones back (tooltips
-//! for the bar, ticks), over WebView2's own message channel instead of a socket: a page on
-//! lioneye.dev can't rely on reaching 127.0.0.1. The page's shim (web/src/proto/engine-bridge.ts)
-//! stands in for its WebSocket:
-//! - page → exe (wry's `window.ipc.postMessage`): `ws-open` (a socket opened: a new session),
-//!   `ws-close`, `ws:<text>` (a message on it), `log:<text>` (for this log)
-//! - exe → page: `window.__lioneyeBridge.deliver(<text>)`
+//! The page gets a guide page's socket messages (server.rs serve_client: log lines, status,
+//! the bar's settings and presses) and may send back only what the plan's bridge lists (the
+//! bar's tooltips, ticks, set steps, jumps; server.rs `bridge_allowed`), over WebView2's
+//! own message channel instead of a socket: a page on lioneye.dev can't rely on reaching
+//! 127.0.0.1. The page's shim (web/src/proto/engine-bridge.ts) stands in for its WebSocket:
+//! - page → exe (wry's `window.ipc.postMessage`, accepted only from the app's own origin):
+//!   `ws-open` (a socket opened: a new session), `ws-close`, `ws:<text>`, `log:<text>`
+//! - exe → page: `window.__lioneyeBridge.deliver([<text>, ...])`, once per tick
 //!
 //! The window is never shown. It has its own WebView2 folder, apart from the bar's, the
-//! poe.ninja window's and your guide's. Run from the tray thread, like the bar (overlay.rs).
+//! poe.ninja window's and your guide's, with background throttling and the GPU off (it's
+//! hidden, and the game wants the GPU). Run from the tray thread, like the bar (overlay.rs).
 
 use std::{
     sync::mpsc,
@@ -31,7 +32,7 @@ use windows_sys::Win32::{
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     },
 };
-use wry::{WebContext, WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 use crate::{overlay::Handle, server::AppState};
 
@@ -40,6 +41,11 @@ const CLASS: &str = "LioneyeEngineView";
 const RETRY: Duration = Duration::from_secs(30);
 /// The most page messages handed over per tick; the rest wait for the next one.
 const MAX_PER_TICK: usize = 500;
+/// wry's own defaults (replaced when arguments are given), then no background throttling
+/// (a hidden page would otherwise slow its timers) and no GPU.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+    --disable-background-timer-throttling --disable-renderer-backgrounding \
+    --disable-backgrounding-occluded-windows --disable-gpu";
 
 struct Window {
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -48,15 +54,18 @@ struct Window {
     _context: WebContext,
 }
 
-/// One connection of the page's (a socket it opened), served by server.rs.
+/// One connection of the page's (a socket it opened), served by server.rs. Dropping it ends
+/// the session: server.rs sees the page gone and cleans up.
 struct Session {
-    task: JoinHandle<()>,
+    _task: JoinHandle<()>,
     to_exe: async_mpsc::UnboundedSender<String>,
     to_page: async_mpsc::UnboundedReceiver<String>,
 }
 
 pub struct EngineView {
     url: String,
+    /// The app's origin ("https://lioneye.dev"): the only page that may navigate or talk.
+    origin: Option<String>,
     state: AppState,
     runtime: Runtime,
     window: Option<Window>,
@@ -69,12 +78,20 @@ pub struct EngineView {
 impl EngineView {
     pub fn new(url: String, state: AppState, runtime: Runtime) -> Self {
         let (ipc_tx, ipc_rx) = mpsc::channel();
-        info!("Engine view: {url}");
-        Self { url, state, runtime, window: None, failed: None, ipc_tx, ipc_rx, session: None }
+        let origin = origin(&url);
+        if origin.is_none() {
+            warn!("Engine view not started: {url} isn't an http(s) address. Check --engine-view");
+        } else {
+            info!("Engine view: {url}");
+        }
+        Self { url, origin, state, runtime, window: None, failed: None, ipc_tx, ipc_rx, session: None }
     }
 
     /// Called from the tray loop (every 250 ms or so).
     pub fn tick(&mut self) {
+        if self.origin.is_none() {
+            return;
+        }
         if self.window.is_none() && self.failed.is_none_or(|at| at.elapsed() >= RETRY) {
             match self.create() {
                 Ok(window) => {
@@ -82,7 +99,7 @@ impl EngineView {
                     self.failed = None;
                 }
                 Err(err) => {
-                    warn!("Engine view didn't start: {err}");
+                    warn!("Engine view not started: {err}. Install the WebView2 runtime");
                     self.failed = Some(Instant::now());
                 }
             }
@@ -95,41 +112,42 @@ impl EngineView {
 
     fn from_page(&mut self, body: String) {
         if body == "ws-open" {
-            self.close_session();
             let (to_exe, from_page) = async_mpsc::unbounded_channel();
             let (to_page_tx, to_page) = async_mpsc::unbounded_channel();
             let task = self
                 .runtime
                 .spawn(crate::server::bridge_client(self.state.clone(), to_page_tx, from_page));
-            self.session = Some(Session { task, to_exe, to_page });
+            // Replaces (drops, so ends) the one before.
+            self.session = Some(Session { _task: task, to_exe, to_page });
             info!("Engine view connected");
         } else if body == "ws-close" {
-            self.close_session();
+            self.session = None;
         } else if let Some(text) = body.strip_prefix("ws:") {
             if let Some(session) = &self.session {
                 let _ = session.to_exe.send(text.to_string());
             }
         } else if let Some(text) = body.strip_prefix("log:") {
-            info!("Engine view page: {}", text.chars().take(500).collect::<String>());
+            // One line in the exe's log, whatever the page sent.
+            let text: String = text.chars().take(500).collect();
+            info!("Engine view page: {}", text.escape_debug());
         }
     }
 
-    /// The session's messages for the page, delivered by running the shim's function.
+    /// The session's messages for the page, all of this tick's in one script.
     fn to_page(&mut self) {
         let (Some(session), Some(window)) = (&mut self.session, &self.window) else { return };
-        for _ in 0..MAX_PER_TICK {
+        let mut batch = Vec::new();
+        while batch.len() < MAX_PER_TICK {
             let Ok(text) = session.to_page.try_recv() else { break };
-            let Ok(json) = serde_json::to_string(&text) else { continue };
-            let script = format!("window.__lioneyeBridge && window.__lioneyeBridge.deliver({json});");
-            if let Err(err) = window.webview.evaluate_script(&script) {
-                warn!("Engine view message not delivered: {err}");
-            }
+            batch.push(text);
         }
-    }
-
-    fn close_session(&mut self) {
-        if let Some(session) = self.session.take() {
-            session.task.abort();
+        if batch.is_empty() {
+            return;
+        }
+        let Ok(json) = serde_json::to_string(&batch) else { return };
+        let script = format!("window.__lioneyeBridge && window.__lioneyeBridge.deliver({json});");
+        if let Err(err) = window.webview.evaluate_script(&script) {
+            warn!("Engine view messages not delivered ({err}). Restart the app");
         }
     }
 
@@ -142,22 +160,28 @@ impl EngineView {
         let folder = crate::data_dir().join("engine-webview2");
         let mut context = WebContext::new(Some(folder));
         let tx = self.ipc_tx.clone();
+        let ipc_origin = self.origin.clone();
+        let nav_origin = self.origin.clone();
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_url(&self.url)
             .with_focused(false)
             .with_devtools(cfg!(debug_assertions))
+            .with_additional_browser_args(BROWSER_ARGS)
+            // Only the app's own pages talk to the exe.
             .with_ipc_handler(move |request| {
-                let _ = tx.send(request.body().clone());
+                let from = origin(&request.uri().to_string());
+                if from.is_some() && from == ipc_origin {
+                    let _ = tx.send(request.body().clone());
+                }
             })
             // Only the app's own site: links and redirects elsewhere are refused.
-            .with_navigation_handler({
-                let origin = origin(&self.url);
-                move |url| origin.as_deref().is_some_and(|origin| url.starts_with(origin))
-            })
+            .with_navigation_handler(move |url| origin(&url).is_some_and(|o| Some(o) == nav_origin))
+            // Nothing is saved to disk from the page.
+            .with_download_started_handler(|_, _| false)
             .build(&Handle(hwnd))
             .map_err(|err| {
                 unsafe { DestroyWindow(hwnd) };
-                format!("WebView2 didn't start ({err})")
+                format!("WebView2 failed ({err})")
             })?;
         info!("Engine view ready (hidden)");
         Ok(Window { hwnd, webview, _context: context })
@@ -166,7 +190,7 @@ impl EngineView {
 
 impl Drop for EngineView {
     fn drop(&mut self) {
-        self.close_session();
+        self.session = None;
         if let Some(window) = self.window.take() {
             let hwnd = window.hwnd;
             drop(window);
@@ -175,12 +199,26 @@ impl Drop for EngineView {
     }
 }
 
-/// "https://lioneye.dev/guide.html" → "https://lioneye.dev/".
+/// An http(s) address's origin, as compared: "https://LionEye.dev:443/guide.html?own" →
+/// "https://lioneye.dev". None for anything else.
 fn origin(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-    let host = rest.split('/').next()?;
-    let scheme = if url.starts_with("https://") { "https" } else { "http" };
-    Some(format!("{scheme}://{host}/"))
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https" => "443",
+        "http" => "80",
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let authority = authority.to_ascii_lowercase();
+    let authority = match authority.rsplit_once(':') {
+        Some((host, port)) if port == default_port => host.to_string(),
+        _ => authority,
+    };
+    Some(format!("{scheme}://{authority}"))
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -219,7 +257,7 @@ fn create_window() -> Result<windows_sys::Win32::Foundation::HWND, String> {
             std::ptr::null(),
         );
         if hwnd.is_null() {
-            return Err("couldn't create its window".into());
+            return Err("its window wasn't created. Restart the app".into());
         }
         Ok(hwnd)
     }
@@ -227,10 +265,17 @@ fn create_window() -> Result<windows_sys::Win32::Foundation::HWND, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::origin;
+
     #[test]
     fn origins() {
-        assert_eq!(super::origin("https://lioneye.dev/guide.html").as_deref(), Some("https://lioneye.dev/"));
-        assert_eq!(super::origin("http://127.0.0.1:4173/guide.html").as_deref(), Some("http://127.0.0.1:4173/"));
-        assert_eq!(super::origin("file:///x"), None);
+        assert_eq!(origin("https://lioneye.dev/guide.html?own").as_deref(), Some("https://lioneye.dev"));
+        assert_eq!(origin("https://LionEye.dev:443/x").as_deref(), Some("https://lioneye.dev"));
+        assert_eq!(origin("https://lioneye.dev?own").as_deref(), Some("https://lioneye.dev"));
+        assert_eq!(origin("http://127.0.0.1:4173/guide.html").as_deref(), Some("http://127.0.0.1:4173"));
+        assert_ne!(origin("https://lioneye.dev.evil.com/"), origin("https://lioneye.dev/"));
+        assert!(origin("https://user@lioneye.dev/").is_none());
+        assert!(origin("file:///x").is_none());
+        assert!(origin("about:blank").is_none());
     }
 }
