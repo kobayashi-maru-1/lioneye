@@ -581,19 +581,21 @@ mod tests {
                 let xml = std::fs::read_to_string(&path).unwrap();
                 let started = std::time::Instant::now();
                 let first = pob.stats(&xml, None, None);
-                let names: Vec<String> = first
+                let answer = first
                     .as_ref()
                     .ok()
                     .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-                    .and_then(|v| serde_json::from_value(v["loadouts"].clone()).ok())
                     .unwrap_or_default();
+                let names: Vec<String> = serde_json::from_value(answer["loadouts"].clone()).unwrap_or_default();
+                // Compare on the saved loadout by name, as the browser side does.
+                let saved = answer["loadout"].as_str().map(str::to_string);
                 save(format!("{stem}~default"), first, "json", started);
                 for (i, loadout) in names.iter().enumerate() {
                     let started = std::time::Instant::now();
                     save(format!("{stem}~L{}", i + 1), pob.stats(&xml, Some(loadout), None), "json", started);
                 }
                 let started = std::time::Instant::now();
-                save(format!("{stem}~compare"), pob.compare(&xml, None, None, true), "json", started);
+                save(format!("{stem}~compare"), pob.compare(&xml, saved.as_deref(), None, true), "json", started);
             }
             let mut imports: Vec<_> = std::fs::read_dir(corpus.join("imports"))
                 .map(|dir| dir.map(|entry| entry.unwrap().path()).filter(|p| p.is_dir()).collect())

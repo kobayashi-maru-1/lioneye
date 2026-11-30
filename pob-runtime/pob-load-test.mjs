@@ -150,8 +150,10 @@ async function hostCall(fn, list) {
 		const status = call(fn, args);
 		const need = missing();
 		if (need) {
-			if (!(await supply(need))) return { error: `couldn't get ${need}` };
+			// Restarted either way: a call stopped part-way leaves PoB half-loaded.
+			const got = await supply(need);
 			restart();
+			if (!got) return { error: `couldn't get ${need}` };
 			continue;
 		}
 		return status === 0 ? { json: result() } : { error: result() };
@@ -209,6 +211,8 @@ if (corpus) {
 		fail("POB_CORPUS needs POB_OUT");
 		process.exit(1);
 	}
+	// As dump_stats does: every call is made even after one fails, and a failure is written
+	// as <name>.error.txt, so the comparison counts it.
 	const timed = async (label, run) => {
 		const started = now();
 		const answer = await run();
@@ -217,37 +221,45 @@ if (corpus) {
 		else console.log(`PASS ${label}: ${seconds(ms)}`);
 		return answer;
 	};
+	const save = (name, answer, ext) =>
+		answer.error
+			? writeFile(join(outDir, `${name}.error.txt`), answer.error)
+			: writeFile(join(outDir, `${name}.${ext}`), answer.json);
 	const buildDir = join(corpus, "builds");
 	for (const file of (await readdir(buildDir)).filter((f) => f.endsWith(".xml")).sort()) {
 		const stem = file.slice(0, -".xml".length);
 		const xml = await readFile(join(buildDir, file), "utf8");
 		const first = await timed(`${stem} default`, () => stats(xml));
-		if (first.error) continue;
-		await writeFile(join(outDir, `${stem}~default.json`), first.json);
-		const names = JSON.parse(first.json).loadouts ?? [];
+		await save(`${stem}~default`, first, "json");
+		const answer = first.error ? {} : JSON.parse(first.json);
+		const names = answer.loadouts ?? [];
 		for (const [i, loadout] of names.entries()) {
-			const answer = await timed(`${stem} loadout ${i + 1} (${loadout})`, () =>
+			const one = await timed(`${stem} loadout ${i + 1} (${loadout})`, () =>
 				hostCall("host_stats", [xml, loadout, null, null, null, null, null, null, null]),
 			);
-			if (!answer.error) await writeFile(join(outDir, `${stem}~L${i + 1}.json`), answer.json);
+			await save(`${stem}~L${i + 1}`, one, "json");
 		}
+		// On the saved loadout by name: "the loadout picked last" would depend on restarts.
 		const compare = await timed(`${stem} compare`, () =>
-			hostCall("host_compare", [xml, null, true, null, null, null, null, null, null, null]),
+			hostCall("host_compare", [xml, answer.loadout ?? null, true, null, null, null, null, null, null, null]),
 		);
-		if (!compare.error) await writeFile(join(outDir, `${stem}~compare.json`), compare.json);
+		await save(`${stem}~compare`, compare, "json");
 	}
 	const importDir = join(corpus, "imports");
-	const imports = await readdir(importDir).catch(() => []);
+	const imports = (await readdir(importDir, { withFileTypes: true }).catch(() => []))
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => entry.name);
 	for (const name of imports.sort()) {
 		const read = (part) => readFile(join(importDir, name, `${part}.json`), "utf8");
 		const parts = [await read("entry"), await read("items"), await read("passives"), null];
 		const one = await timed(`import ${name}`, () => hostCall("host_import", parts));
-		if (one.error) continue;
 		const two = await timed(`import ${name} again`, () => hostCall("host_import", parts));
-		await writeFile(join(outDir, `import-${name}.xml`), one.json);
-		if (!two.error) await writeFile(join(outDir, `import-${name}-again.xml`), two.json);
-		const answer = await timed(`import ${name} stats`, () => stats(one.json));
-		if (!answer.error) await writeFile(join(outDir, `import-${name}.json`), answer.json);
+		await save(`import-${name}-again`, two, "xml");
+		if (!one.error) {
+			const answer = await timed(`import ${name} stats`, () => stats(one.json));
+			await save(`import-${name}`, answer, "json");
+		}
+		await save(`import-${name}`, one, "xml");
 	}
 }
 
