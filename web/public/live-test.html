@@ -179,8 +179,9 @@
       const { data } = await supabase.auth.getSession();
       if (data.session) await supabase.realtime.setAuth(data.session.access_token);
       notJoinedSince = Date.now();
+      // Presence without tracking: Realtime only sends it to a member that asks (enabled).
       const made = supabase
-        .channel(`user:${user.id}`, { config: { private: true, broadcast: { ack: true } } })
+        .channel(`user:${user.id}`, { config: { private: true, broadcast: { ack: true }, presence: { key: "", enabled: true } } })
         .on("broadcast", { event: "ack" }, onAck)
         .on("presence", { event: "sync" }, showViews)
         .subscribe((status, error) => {
