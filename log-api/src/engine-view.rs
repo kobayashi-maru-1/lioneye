@@ -73,10 +73,29 @@ pub struct EngineView {
     ipc_tx: mpsc::Sender<String>,
     ipc_rx: mpsc::Receiver<String>,
     session: Option<Session>,
+    /// The test setup sent after each connect (`--engine-setup`), and whether it's due.
+    setup: Option<String>,
+    setup_due: bool,
+}
+
+/// "proto-setup:{code, resetCampaign}" from a PoB code file, for the engine view's test
+/// setup (web/src/proto/ProtoSetup.tsx). None (logged) when the file can't be read.
+pub fn setup_message(path: &std::path::Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(code) => {
+            info!("Engine view setup: {}", path.display());
+            let json = serde_json::json!({ "code": code.trim(), "resetCampaign": true });
+            Some(format!("proto-setup:{json}"))
+        }
+        Err(err) => {
+            warn!("Engine view setup not read ({err}). Check --engine-setup {}", path.display());
+            None
+        }
+    }
 }
 
 impl EngineView {
-    pub fn new(url: String, state: AppState, runtime: Runtime) -> Self {
+    pub fn new(url: String, setup: Option<String>, state: AppState, runtime: Runtime) -> Self {
         let (ipc_tx, ipc_rx) = mpsc::channel();
         let origin = origin(&url);
         if origin.is_none() {
@@ -84,7 +103,19 @@ impl EngineView {
         } else {
             info!("Engine view: {url}");
         }
-        Self { url, origin, state, runtime, window: None, failed: None, ipc_tx, ipc_rx, session: None }
+        Self {
+            url,
+            origin,
+            state,
+            runtime,
+            window: None,
+            failed: None,
+            ipc_tx,
+            ipc_rx,
+            session: None,
+            setup,
+            setup_due: false,
+        }
     }
 
     /// Called from the tray loop (every 250 ms or so).
@@ -119,6 +150,7 @@ impl EngineView {
                 .spawn(crate::server::bridge_client(self.state.clone(), to_page_tx, from_page));
             // Replaces (drops, so ends) the one before.
             self.session = Some(Session { _task: task, to_exe, to_page });
+            self.setup_due = self.setup.is_some();
             info!("Engine view connected");
         } else if body == "ws-close" {
             self.session = None;
@@ -140,6 +172,11 @@ impl EngineView {
         while batch.len() < MAX_PER_TICK {
             let Ok(text) = session.to_page.try_recv() else { break };
             batch.push(text);
+        }
+        // After the session's first messages (the guide's saved data among them).
+        if self.setup_due && !batch.is_empty() {
+            self.setup_due = false;
+            batch.extend(self.setup.clone());
         }
         if batch.is_empty() {
             return;

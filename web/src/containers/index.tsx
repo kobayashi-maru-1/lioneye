@@ -5,6 +5,8 @@ import { AppBar } from "../components/AppBar";
 import { CampaignTip } from "../components/CampaignTip";
 import { Footer } from "../components/Footer";
 import { LiveCharacterSync } from "../components/LiveCharacter";
+import { ProtoSetup } from "../proto/ProtoSetup";
+import { WEB_MODE } from "../proto/web-mode";
 import { upgradeGemLinksAtom } from "../state/pob";
 import { moveOldTicksAtom } from "../state/route-progress";
 import { pageMode } from "../state/saved-state";
@@ -51,6 +53,8 @@ export function App() {
       </Suspense>
       {/* Your live character from poe.ninja (Compare, Build health). */}
       {pageMode !== "migrate" && <LiveCharacterSync />}
+      {/* Step 1 prototype: the engine view's test setup (does nothing elsewhere). */}
+      {WEB_MODE && <ProtoSetup />}
       <Suspense fallback={<Loading />}>
         <ErrorBoundary FallbackComponent={ErrorFallback}>
           <Routes>

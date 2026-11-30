@@ -79,6 +79,9 @@ struct Args {
     /// Step 1 prototype: run this web app address hidden in WebView2 (the engine view)
     #[arg(long, hide = true)]
     engine_view: Option<String>,
+    /// Step 1 prototype: a PoB code file the engine view loads, with its campaign reset
+    #[arg(long, hide = true)]
+    engine_setup: Option<PathBuf>,
 }
 
 impl Browser {
@@ -234,7 +237,10 @@ fn main() -> ExitCode {
     let engine = args
         .engine_view
         .clone()
-        .map(|address| engine_view::EngineView::new(address, state.clone(), runtime.handle().clone()));
+        .map(|address| {
+            let setup = args.engine_setup.as_deref().and_then(engine_view::setup_message);
+            engine_view::EngineView::new(address, setup, state.clone(), runtime.handle().clone())
+        });
     #[cfg(windows)]
     let bar = Bar {
         engine,

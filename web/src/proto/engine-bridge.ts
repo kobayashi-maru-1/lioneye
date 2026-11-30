@@ -89,7 +89,19 @@ function install(ipc: Ipc) {
     {
       deliver(batch: string[] | string) {
         // An exe from before batching sends one message per call.
-        const texts = typeof batch === "string" ? [batch] : batch;
+        const all = typeof batch === "string" ? [batch] : batch;
+        // The test setup (web/src/proto/ProtoSetup.tsx) isn't the socket's: kept for the
+        // component, which may mount later, and announced.
+        const texts: string[] = [];
+        for (const text of all) {
+          if (text.startsWith("proto-setup:")) {
+            const json = text.slice("proto-setup:".length);
+            window.__lioneyeProtoSetup = json;
+            window.dispatchEvent(new CustomEvent("lioneye-proto-setup", { detail: json }));
+          } else {
+            texts.push(text);
+          }
+        }
         for (const socket of sockets) {
           socket.opened();
           if (socket.readyState !== 1) continue;
