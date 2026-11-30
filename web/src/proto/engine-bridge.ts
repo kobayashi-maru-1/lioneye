@@ -85,9 +85,11 @@ function install(ipc: Ipc) {
   window.WebSocket = Socket;
 
   // The exe's messages since its last tick, in order.
-  (window as unknown as { __lioneyeBridge: { deliver(texts: string[]): void } }).__lioneyeBridge =
+  (window as unknown as { __lioneyeBridge: { deliver(batch: string[] | string): void } }).__lioneyeBridge =
     {
-      deliver(texts: string[]) {
+      deliver(batch: string[] | string) {
+        // An exe from before batching sends one message per call.
+        const texts = typeof batch === "string" ? [batch] : batch;
         for (const socket of sockets) {
           socket.opened();
           if (socket.readyState !== 1) continue;
