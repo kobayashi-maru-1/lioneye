@@ -75,6 +75,8 @@
   const BUILD = crypto.randomUUID();
   const ROW = crypto.randomUUID();
   let channel = null;
+  /** The token the last valid link carried: spent, so links wait for the next one. */
+  let spent = null;
 
   /** The newest engine view with a token, from the channel's presence. */
   function newestView() {
@@ -102,15 +104,16 @@
       : count
         ? "Found"
         : "No engine view";
-    $("token").textContent = view ? "Ready" : "Missing";
-    const token = view?.link;
+    const fresh = view && view.link !== spent;
+    $("token").textContent = fresh ? "Ready" : view ? "Waiting" : "Missing";
+    const token = fresh ? view.link : null;
     setLink("open-file", token && `lioneye://open-file?token=${token}`);
     setLink("edit-pob", token && `lioneye://edit-pob?build=${BUILD}&token=${token}`);
     setLink("save-pob", token && `lioneye://save-pob?kind=plan&id=${ROW}&token=${token}`);
     // Right form, wrong value: refused by the running exe.
     setLink("old-token", view && `lioneye://open-file?token=${"0".repeat(32)}`);
     // Quotes that would add an option if passed on as is: dropped by the --link copy.
-    setLink("crafted", token && `lioneye://open-file?token=${token}" --address 0.0.0.0:6800 "`);
+    setLink("crafted", view && `lioneye://open-file?token=${view.link}" --address 0.0.0.0:6800 "`);
   }
 
   const expected = {
@@ -122,6 +125,12 @@
   };
   for (const id of Object.keys(expected)) {
     $(id).addEventListener("click", () => {
+      // A valid link spends the token: the next waits for the exe's new one in presence
+      // (after the browser has taken this one).
+      if (expected[id] === "Accepted") {
+        spent = newestView().view?.link ?? null;
+        setTimeout(show, 0);
+      }
       const row = document.createElement("tr");
       for (const text of [new Date().toLocaleTimeString(), $(id).textContent, expected[id]]) {
         const cell = document.createElement("td");
