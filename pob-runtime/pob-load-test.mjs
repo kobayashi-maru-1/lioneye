@@ -139,10 +139,15 @@ async function supply(name) {
 }
 
 // host_stats with the plan's fetch-then-retry: a call that left a missing file is never used.
-async function stats(xml) {
-	const args = JSON.stringify({ n: 9, args: [xml, null, null, null, null, null, null, null, null] });
+function stats(xml) {
+	return hostCall("host_stats", [xml, null, null, null, null, null, null, null, null]);
+}
+
+// Any bridge call, with the same fetch-then-retry.
+async function hostCall(fn, list) {
+	const args = JSON.stringify({ n: list.length, args: list });
 	for (let attempt = 0; attempt < 40; attempt++) {
-		const status = call("host_stats", args);
+		const status = call(fn, args);
 		const need = missing();
 		if (need) {
 			if (!(await supply(need))) return { error: `couldn't get ${need}` };
@@ -187,6 +192,63 @@ for (const file of buildFiles) {
 	console.log(`  headline: ${JSON.stringify(data.headline).slice(0, 400)}`);
 	if (Array.isArray(data.warnings) && data.warnings.length) console.log(`  warnings: ${JSON.stringify(data.warnings).slice(0, 300)}`);
 	if (second.error) fail(`${name} (again): ${second.error}`);
+}
+
+// Corpus mode (POB_CORPUS, with POB_OUT): the step 1 parity run's wider set
+// (plans/web-app.md, "Browser PoB matches today's exe"). log-api's dump_stats does the same
+// with its PoB (POB_CORPUS), and parity-compare.mjs compares the two folders:
+// - builds/<name>.xml: host_stats on the saved loadout (<name>~default.json), on every
+//   loadout it lists (<name>~L<n>.json, n from 1 in that list's order), and a full
+//   host_compare (<name>~compare.json)
+// - imports/<name>/{entry,items,passives}.json: saved pathofexile.com answers, through
+//   host_import twice (import-<name>.xml, import-<name>-again.xml), then host_stats on the
+//   first (import-<name>.json)
+const corpus = process.env.POB_CORPUS ? resolve(process.env.POB_CORPUS) : null;
+if (corpus) {
+	if (!outDir) {
+		fail("POB_CORPUS needs POB_OUT");
+		process.exit(1);
+	}
+	const timed = async (label, run) => {
+		const started = now();
+		const answer = await run();
+		const ms = now() - started;
+		if (answer.error) fail(`${label}: ${answer.error}`);
+		else console.log(`PASS ${label}: ${seconds(ms)}`);
+		return answer;
+	};
+	const buildDir = join(corpus, "builds");
+	for (const file of (await readdir(buildDir)).filter((f) => f.endsWith(".xml")).sort()) {
+		const stem = file.slice(0, -".xml".length);
+		const xml = await readFile(join(buildDir, file), "utf8");
+		const first = await timed(`${stem} default`, () => stats(xml));
+		if (first.error) continue;
+		await writeFile(join(outDir, `${stem}~default.json`), first.json);
+		const names = JSON.parse(first.json).loadouts ?? [];
+		for (const [i, loadout] of names.entries()) {
+			const answer = await timed(`${stem} loadout ${i + 1} (${loadout})`, () =>
+				hostCall("host_stats", [xml, loadout, null, null, null, null, null, null, null]),
+			);
+			if (!answer.error) await writeFile(join(outDir, `${stem}~L${i + 1}.json`), answer.json);
+		}
+		const compare = await timed(`${stem} compare`, () =>
+			hostCall("host_compare", [xml, null, true, null, null, null, null, null, null, null]),
+		);
+		if (!compare.error) await writeFile(join(outDir, `${stem}~compare.json`), compare.json);
+	}
+	const importDir = join(corpus, "imports");
+	const imports = await readdir(importDir).catch(() => []);
+	for (const name of imports.sort()) {
+		const read = (part) => readFile(join(importDir, name, `${part}.json`), "utf8");
+		const parts = [await read("entry"), await read("items"), await read("passives"), null];
+		const one = await timed(`import ${name}`, () => hostCall("host_import", parts));
+		if (one.error) continue;
+		const two = await timed(`import ${name} again`, () => hostCall("host_import", parts));
+		await writeFile(join(outDir, `import-${name}.xml`), one.json);
+		if (!two.error) await writeFile(join(outDir, `import-${name}-again.xml`), two.json);
+		const answer = await timed(`import ${name} stats`, () => stats(one.json));
+		if (!answer.error) await writeFile(join(outDir, `import-${name}.json`), answer.json);
+	}
 }
 
 const heap = process.memoryUsage();

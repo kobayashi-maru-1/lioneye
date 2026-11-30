@@ -556,6 +556,65 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_stats() {
+        // The parity run's corpus (pob-runtime/pob-load-test.mjs POB_CORPUS): the same calls,
+        // in the same order, with the same file names.
+        if let Ok(corpus) = std::env::var("POB_CORPUS") {
+            let corpus = std::path::PathBuf::from(corpus);
+            let out = std::path::PathBuf::from(std::env::var("POB_DUMP_OUT").expect("POB_DUMP_OUT"));
+            std::fs::create_dir_all(&out).unwrap();
+            let pob = super::Pob::load().unwrap();
+            let save = |name: String, answer: Result<String, String>, ext: &str, started: std::time::Instant| {
+                println!("{name}: {:.2}s", started.elapsed().as_secs_f32());
+                match answer {
+                    Ok(text) => std::fs::write(out.join(format!("{name}.{ext}")), text).unwrap(),
+                    Err(err) => std::fs::write(out.join(format!("{name}.error.txt")), err).unwrap(),
+                }
+            };
+            let mut builds: Vec<_> = std::fs::read_dir(corpus.join("builds"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "xml"))
+                .collect();
+            builds.sort();
+            for path in builds {
+                let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+                let xml = std::fs::read_to_string(&path).unwrap();
+                let started = std::time::Instant::now();
+                let first = pob.stats(&xml, None, None);
+                let names: Vec<String> = first
+                    .as_ref()
+                    .ok()
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                    .and_then(|v| serde_json::from_value(v["loadouts"].clone()).ok())
+                    .unwrap_or_default();
+                save(format!("{stem}~default"), first, "json", started);
+                for (i, loadout) in names.iter().enumerate() {
+                    let started = std::time::Instant::now();
+                    save(format!("{stem}~L{}", i + 1), pob.stats(&xml, Some(loadout), None), "json", started);
+                }
+                let started = std::time::Instant::now();
+                save(format!("{stem}~compare"), pob.compare(&xml, None, None, true), "json", started);
+            }
+            let mut imports: Vec<_> = std::fs::read_dir(corpus.join("imports"))
+                .map(|dir| dir.map(|entry| entry.unwrap().path()).filter(|p| p.is_dir()).collect())
+                .unwrap_or_default();
+            imports.sort();
+            for dir in imports {
+                let name = dir.file_name().unwrap().to_string_lossy().to_string();
+                let read = |part: &str| std::fs::read_to_string(dir.join(format!("{part}.json"))).unwrap();
+                let character = super::Imported { entry: read("entry"), items: read("items"), passives: read("passives") };
+                let started = std::time::Instant::now();
+                let one = pob.import(&character, None);
+                let again = pob.import(&character, None);
+                save(format!("import-{name}-again"), again, "xml", started);
+                if let Ok(xml) = &one {
+                    let started = std::time::Instant::now();
+                    save(format!("import-{name}"), pob.stats(xml, None, None), "json", started);
+                }
+                save(format!("import-{name}"), one, "xml", started);
+            }
+            return;
+        }
         if let Ok(dir) = std::env::var("POB_DUMP_DIR") {
             let out = std::path::PathBuf::from(std::env::var("POB_DUMP_OUT").expect("POB_DUMP_OUT"));
             std::fs::create_dir_all(&out).unwrap();
