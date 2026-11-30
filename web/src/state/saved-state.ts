@@ -117,10 +117,11 @@ export function storageSnapshot(): Record<string, string> {
 }
 
 /**
- * Kept through a restore: the engine view's log position (step 1 prototype,
- * web/src/proto/engine-bridge.ts), which belongs to this window, not the guide's data.
+ * Kept through a restore: the engine view's log position and device id (step 1 prototype,
+ * web/src/proto/engine-bridge.ts and engine-live.ts), which belong to this window, not the
+ * guide's data.
  */
-const KEPT_KEYS = ["lioneye-log-position"];
+const KEPT_KEYS = ["lioneye-log-position", "lioneye-device-id"];
 
 /** Replaces storage with the exe's copy. */
 export function restoreStorage(snapshot: Record<string, string>) {

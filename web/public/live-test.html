@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live test</title>
+<!-- Step 1 prototype (plans/web-app.md, "Live channel in the hidden engine view"):
+     another session on the member's private channel. It sends numbered "test" broadcasts,
+     shows the engine views in presence and each one's "ack" (web/src/proto/engine-live.ts).
+     The engine view logs each arrival in the exe's log, which is what the test counts.
+     Signs in with this browser's session from /signin-test.html. Throwaway; removed with
+     the web-proto branch. The URL and publishable key are public by design. -->
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 24px 16px;
+         background: #14161a; color: #e6e6e6; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 16px 0; }
+  dt { color: #9aa0a6; }
+  dd { margin: 0; word-break: break-all; }
+  a { color: #f0d37a; }
+  button, select { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #c9a227;
+           background: #2a2410; color: #f0d37a; cursor: pointer; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  label { display: flex; gap: 6px; align-items: center; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #2c3036; }
+  th { color: #9aa0a6; font-weight: 500; }
+  .missing { color: #ff8a80; }
+  #error { color: #ff8a80; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Live test</h1>
+  <dl>
+    <dt>Account</dt><dd id="account">Checking</dd>
+    <dt>Channel</dt><dd id="channel">Not joined</dd>
+    <dt>Engine views</dt><dd id="views">None</dd>
+    <dt>Run</dt><dd id="run"></dd>
+    <dt>Sent</dt><dd id="sent">0</dd>
+    <dt>Answered</dt><dd id="answered">0</dd>
+  </dl>
+  <div class="controls">
+    <button id="send">Send</button>
+    <label><input type="checkbox" id="auto"> Auto</label>
+    <select id="every" aria-label="Interval">
+      <option value="1">Every 1 min</option>
+      <option value="3" selected>Every 3 min</option>
+      <option value="5">Every 5 min</option>
+    </select>
+  </div>
+  <p id="error"></p>
+  <h2>Messages</h2>
+  <table>
+    <thead><tr><th>#</th><th>Time</th><th>Status</th><th>Delay</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script type="module">
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/+esm";
+
+  const supabase = createClient(
+    "https://gkiowgmvrwprijoxrurt.supabase.co",
+    "sb_publishable_E7wvG4MGavymu5OOfGhy9w_2ibM8fLp",
+    {
+      auth: { flowType: "pkce", detectSessionInUrl: false, persistSession: true },
+      // Heartbeats from a worker, so this tab keeps its socket behind the game.
+      realtime: { worker: true },
+    },
+  );
+
+  // realtime-js 2.11.2 never stops an old socket's heartbeat worker (engine-auth.ts oneWorker).
+  const realtime = supabase.realtime;
+  const connect = realtime.connect.bind(realtime);
+  realtime.connect = () => {
+    if (!realtime.conn) {
+      realtime.workerRef?.terminate();
+      realtime.workerRef = undefined;
+    }
+    connect();
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const run = Math.random().toString(36).slice(2, 8);
+  const sent = new Map(); // seq → { at, row }
+  let seq = 0;
+  let answered = 0;
+  let channel = null;
+  let timer = null;
+  $("run").textContent = run;
+
+  function addRow(n, at) {
+    const row = document.createElement("tr");
+    for (const text of [`${n}`, new Date(at).toLocaleTimeString(), "Sending", "Waiting"]) {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      row.append(cell);
+    }
+    $("rows").prepend(row);
+    return row;
+  }
+
+  async function send() {
+    $("error").textContent = "";
+    if (!channel) return;
+    // A fresh token first: this tab doesn't renew it while hidden.
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) {
+      $("error").textContent = "Not sent. Sign in first.";
+      return;
+    }
+    await supabase.realtime.setAuth(data.session.access_token);
+    seq += 1;
+    const n = seq;
+    const at = Date.now();
+    const row = addRow(n, at);
+    sent.set(n, { at, row });
+    $("sent").textContent = `${seq}`;
+    // Joined: over the socket with the server's ack. Not joined: Realtime's REST endpoint.
+    const answer = await channel.send({ type: "broadcast", event: "test", payload: { run, seq: n, sent: at } });
+    row.cells[2].textContent = answer === "ok" ? "Sent" : `Failed (${answer})`;
+  }
+
+  function onAck({ payload }) {
+    if (payload?.run !== run) return;
+    const entry = sent.get(payload.seq);
+    if (!entry) return;
+    if (entry.row.cells[3].textContent === "Waiting") answered += 1;
+    entry.row.cells[3].textContent = `${payload.delay} ms`;
+    $("answered").textContent = `${answered}`;
+  }
+
+  function showViews() {
+    const views = Object.values(channel.presenceState()).flat();
+    $("views").textContent = views.length
+      ? views.map((v) => `${String(v.device).slice(0, 8)} (build ${String(v.build).slice(0, 12)})`).join(", ")
+      : "None";
+  }
+
+  function schedule() {
+    clearInterval(timer);
+    timer = $("auto").checked ? setInterval(sendNow, Number($("every").value) * 60_000) : null;
+  }
+
+  function sendNow() {
+    send().catch((error) => ($("error").textContent = `Not sent: ${error?.message ?? error}`));
+  }
+
+  $("send").addEventListener("click", sendNow);
+  $("auto").addEventListener("change", schedule);
+  $("every").addEventListener("change", schedule);
+
+  // Missed answers show in red after a minute.
+  setInterval(() => {
+    for (const { at, row } of sent.values()) {
+      if (row.cells[3].textContent === "Waiting" && Date.now() - at > 60_000) {
+        row.cells[3].textContent = "None";
+        row.cells[3].className = "missing";
+      }
+    }
+  }, 10_000);
+
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) {
+    $("account").innerHTML = 'Signed out. <a href="/signin-test.html">Sign in</a>';
+    $("send").disabled = true;
+  } else {
+    const user = data.session.user;
+    $("account").textContent = user.email ?? user.id;
+    let notJoinedSince = Date.now();
+
+    // Realtime closes a channel whose token expired, and supabase-js never joins it again:
+    // a channel that's closed or not joined for a minute is made again.
+    async function join() {
+      if (channel) await supabase.removeChannel(channel);
+      const { data } = await supabase.auth.getSession();
+      if (data.session) await supabase.realtime.setAuth(data.session.access_token);
+      notJoinedSince = Date.now();
+      const made = supabase
+        .channel(`user:${user.id}`, { config: { private: true, broadcast: { ack: true } } })
+        .on("broadcast", { event: "ack" }, onAck)
+        .on("presence", { event: "sync" }, showViews)
+        .subscribe((status, error) => {
+          if (channel !== made) return;
+          $("channel").textContent =
+            status === "SUBSCRIBED" ? "Joined" : `${status}${error ? ` (${error.message})` : ""}`;
+          if (status === "SUBSCRIBED") notJoinedSince = null;
+          else notJoinedSince ??= Date.now();
+        });
+      channel = made;
+    }
+
+    let joining = false;
+    setInterval(() => {
+      const closed = channel?.state === "closed";
+      if (!joining && (closed || (notJoinedSince && Date.now() - notJoinedSince > 60_000))) {
+        joining = true;
+        join()
+          .catch((error) => ($("error").textContent = `Not joined: ${error?.message ?? error}`))
+          .finally(() => (joining = false));
+      }
+    }, 10_000);
+    await join();
+  }
+</script>
+</body>
+</html>
