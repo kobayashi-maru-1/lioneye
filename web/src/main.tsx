@@ -3,6 +3,8 @@
 import "./proto/engine-bridge";
 // First: notes whether storage was empty before anything writes to it.
 import "./state/saved-state";
+// Step 1 prototype: the engine view's sign-in (does nothing elsewhere).
+import "./proto/engine-auth";
 import { App } from "./containers";
 import "./index.css";
 import React, { Suspense } from "react";

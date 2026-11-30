@@ -38,6 +38,8 @@ pub struct AppState {
     pub log: broadcast::Sender<Arc<crate::watcher::LogLine>>,
     /// Step 1: the engine view's "resume from position N of log F" (watcher.rs).
     pub resume: Arc<watch::Sender<crate::watcher::Resume>>,
+    /// Step 1: the exe's sign-in and the engine view's stored session (engine-auth.rs).
+    pub auth: Arc<crate::engine_auth::Auth>,
     pub status: watch::Receiver<Status>,
     pub pob: pob::Engine,
     /// The in-game bar's settings, from the guide's Settings page (see overlay.rs).
@@ -264,6 +266,7 @@ pub async fn serve(listener: TcpListener, state: AppState) -> anyhow::Result<()>
         .route("/api/update", get(update_view).post(update_install))
         .route("/api/character", get(character))
         .route("/api/settings", post(update_settings))
+        .route("/auth/return/{value}", get(auth_return))
         .merge(crate::pob_routes::routes())
         .fallback(static_handler)
         .with_state(state);
@@ -356,6 +359,39 @@ async fn character(
         Ok(log) => Json(log).into_response(),
         Err(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct AuthReturn {
+    code: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+/// Step 1 (engine-auth.rs): Supabase sends your browser back here after Google's sign-in.
+/// Only this PC, and only the value the exe's own sign-in put in the address, once.
+async fn auth_return(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    Path(value): Path<String>,
+    Query(query): Query<AuthReturn>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let error = query.error_description.or(query.error);
+    let returned = state.auth.finish(&value, query.code, error).await;
+    let (status, page) = crate::engine_auth::return_page(&returned);
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        page,
+    )
+        .into_response()
 }
 
 /// The character read back from the game's log (null when there's none yet), or why not.
@@ -531,7 +567,13 @@ async fn bridge_request(state: AppState, to_page: tokio::sync::mpsc::UnboundedSe
     let params: serde_json::Value = serde_json::from_str(params).unwrap_or_default();
     let param = |name: &str| params.get(name).and_then(|v| v.as_str()).map(str::to_string);
     let background = params.get("background").and_then(|v| v.as_bool()).unwrap_or(false);
-    let Ok(_slot) = SLOTS.acquire().await else { return };
+    // The session store's own requests don't wait behind slow reads (pathofexile.com).
+    let _slot = if kind.starts_with("auth-") {
+        None
+    } else {
+        let Ok(slot) = SLOTS.acquire().await else { return };
+        Some(slot)
+    };
     let started = Instant::now();
     let answer: Result<String, (u16, String)> = match kind {
         "data" => match param("name").as_deref() {
@@ -571,6 +613,22 @@ async fn bridge_request(state: AppState, to_page: tokio::sync::mpsc::UnboundedSe
                 })
             })
             .await
+        }
+        // The page's Supabase client's storage (engine-auth.rs): a JSON string or null.
+        "auth-get" => {
+            let auth = state.auth.clone();
+            let key = param("key").unwrap_or_default();
+            blocking(move || Ok(serde_json::to_string(&auth.get(&key)).unwrap_or_default())).await
+        }
+        "auth-set" => {
+            let auth = state.auth.clone();
+            let (key, value) = (param("key").unwrap_or_default(), param("value").unwrap_or_default());
+            blocking(move || auth.set(&key, &value).map(|()| "null".into())).await
+        }
+        "auth-remove" => {
+            let auth = state.auth.clone();
+            let key = param("key").unwrap_or_default();
+            blocking(move || auth.remove(&key).map(|()| "null".into())).await
         }
         _ => Err((404, "Not served. Update Lioneye".into())),
     };
@@ -641,6 +699,10 @@ async fn serve_client(
 ) {
     let mut lines = state.lines.subscribe();
     let mut log = state.log.subscribe();
+    // The engine view's sign-in messages (engine-auth.rs); one waiting is sent on connect.
+    let bridge = socket.is_bridge();
+    let mut auth = state.auth.to_page.subscribe();
+    auth.mark_changed();
     let mut status = state.status.clone();
     let mut overlay = state.overlay.subscribe();
     let mut tips = state.tips.subscribe();
@@ -700,6 +762,20 @@ async fn serve_client(
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            changed = auth.changed(), if bridge => {
+                if changed.is_err() { break; }
+                let text = auth.borrow_and_update().clone();
+                if let Some(text) = text {
+                    if !socket.send_text(text.clone()).await { break; }
+                    // Delivered: not again to the next session (a newer message stays).
+                    state.auth.to_page.send_if_modified(|now| {
+                        if now.as_deref() == Some(text.as_str()) {
+                            *now = None;
+                        }
+                        false
+                    });
+                }
+            },
             changed = status.changed() => {
                 if changed.is_err() { break; }
                 let text = status.borrow_and_update().message();
@@ -749,7 +825,14 @@ async fn serve_client(
                         }
                     } else if let Some(rest) = text.strip_prefix("req:") {
                         if let Conn::Bridge { to_page, .. } = &socket {
-                            tokio::spawn(bridge_request(state.clone(), to_page.clone(), rest.to_string()));
+                            let request = bridge_request(state.clone(), to_page.clone(), rest.to_string());
+                            // The session store's writes in the order the page sent them
+                            // (a newer session never overwritten by an older one).
+                            if rest.split('|').nth(1).is_some_and(|kind| kind.starts_with("auth-")) {
+                                request.await;
+                            } else {
+                                tokio::spawn(request);
+                            }
                         }
                     } else if let Some(json) = text.strip_prefix("overlay:") {
                         if let Ok(update) = serde_json::from_str::<OverlayUpdate>(json) {

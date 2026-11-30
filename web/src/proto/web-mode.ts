@@ -14,36 +14,13 @@ import type { ListedCharacter, LiveCharacter } from "../state/live-character";
 import type { MainSkillPick } from "../state/main-skill";
 import { xmlToPobCode } from "../state/pob/file";
 import { PobEngine } from "../pob/engine";
+import { accessToken } from "./engine-auth";
 import { type BridgeAnswer, ENGINE_VIEW, bridgeRequest } from "./engine-bridge";
 
 /** The web build (lioneye.dev); the exe's build is `--mode desktop`. */
 export const WEB_MODE = import.meta.env.MODE !== "desktop";
 
-// --- Sign-in ------------------------------------------------------------------------
-
-const SUPABASE_URL = "https://gkiowgmvrwprijoxrurt.supabase.co";
-const SUPABASE_KEY = "sb_publishable_E7wvG4MGavymu5OOfGhy9w_2ibM8fLp";
-// The pinned build /signin-test.html uses, so no package changes.
-const SUPABASE_JS = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/+esm";
-
-type Client = {
-  auth: {
-    getSession(): Promise<{ data: { session: { access_token: string } | null } }>;
-  };
-};
-let client: Promise<Client> | undefined;
-
-/** The signed-in member's access token (renewed by supabase-js), or null. */
-async function accessToken(): Promise<string | null> {
-  client ??= import(/* @vite-ignore */ SUPABASE_JS).then(
-    (module: { createClient(url: string, key: string, options: object): Client }) =>
-      module.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { flowType: "pkce" } }),
-  );
-  // A failed load (offline) is tried again next time, not kept.
-  client.catch(() => (client = undefined));
-  const { data } = await (await client).auth.getSession();
-  return data.session?.access_token ?? null;
-}
+// --- Sign-in (engine-auth.ts) -------------------------------------------------------
 
 /** A page fetched through the Vercel function (api/fetch.ts). */
 async function viaFunction(url: string): Promise<Response> {

@@ -13,6 +13,8 @@ mod app_settings;
 mod character_log;
 #[cfg(windows)]
 mod edge;
+#[path = "engine-auth.rs"]
+mod engine_auth;
 #[cfg(windows)]
 #[path = "engine-view.rs"]
 mod engine_view;
@@ -82,6 +84,10 @@ struct Args {
     /// Step 1 prototype: a PoB code file the engine view loads, with its campaign reset
     #[arg(long, hide = true)]
     engine_setup: Option<PathBuf>,
+    /// Step 1 prototype: the sign-in's return host, 127.0.0.1 (else localhost, if Supabase
+    /// only allows that)
+    #[arg(long, hide = true, default_value = "127.0.0.1")]
+    engine_return_host: String,
 }
 
 impl Browser {
@@ -178,6 +184,14 @@ fn main() -> ExitCode {
     // Room for an engine view's resume (step 1), which reads many lines back at once.
     let (log_tx, _) = broadcast::channel::<std::sync::Arc<watcher::LogLine>>(16384);
     let (resume_tx, resume_rx) = watch::channel::<watcher::Resume>(None);
+    // Step 1: the exe's sign-in and the engine view's session, one file per address.
+    let session_file = data_dir().join(match url.trim_end_matches('/').rsplit(':').next() {
+        Some("6754") | None => "engine-session.bin".to_string(),
+        Some(port) => format!("engine-session-{port}.bin"),
+    });
+    let port = url.trim_end_matches('/').rsplit(':').next().unwrap_or("6754");
+    let return_host = if args.engine_return_host == "localhost" { "localhost" } else { "127.0.0.1" };
+    let auth = std::sync::Arc::new(engine_auth::Auth::new(&format!("http://{return_host}:{port}"), session_file));
     let (status_tx, status_rx) = watch::channel(watcher::Status::Waiting);
     // The in-game bar's place and settings from the last run.
     #[cfg(windows)]
@@ -217,6 +231,7 @@ fn main() -> ExitCode {
         lines: lines_tx.clone(),
         log: log_tx.clone(),
         resume: std::sync::Arc::new(resume_tx),
+        auth: auth.clone(),
         status: status_rx.clone(),
         pob: pob::Engine::start(move || guides_open.any_open()),
         overlay: std::sync::Arc::new(overlay_tx),
@@ -248,6 +263,7 @@ fn main() -> ExitCode {
         });
     #[cfg(windows)]
     let bar = Bar {
+        account: engine.is_some().then(|| auth.clone()),
         engine,
         overlay: overlay::Overlay::new(&url, overlay_rx, zone_rx, &saved_overlay),
         ninja: ninja_window::NinjaWindow::new(ninja_rx),
@@ -291,6 +307,8 @@ fn main() -> ExitCode {
 struct Bar {
     /// Step 1 prototype: the web app hidden in WebView2 (--engine-view).
     engine: Option<engine_view::EngineView>,
+    /// Its sign-in, for the tray's Sign in and Sign out (engine-auth.rs).
+    account: Option<std::sync::Arc<engine_auth::Auth>>,
     overlay: overlay::Overlay,
     /// The poe.ninja sign-in window (hidden until needed).
     ninja: ninja_window::NinjaWindow,
@@ -433,7 +451,8 @@ fn wait(
             engine.tick();
         }
     };
-    match tray::run(status, stopped_rx, updater, || show_guide(browser(), url), tick) {
+    let account = bar.account.clone();
+    match tray::run(status, stopped_rx, updater, account, || show_guide(browser(), url), tick) {
         Ok(tray::Exit::Quit) => {
             // The guide is a separate Edge window; Quit closes it too (and drops the lock of
             // a move it stopped, which then runs again next start).

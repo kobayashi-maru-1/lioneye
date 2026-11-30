@@ -60,18 +60,27 @@ fn tooltip(status: &Status) -> &'static str {
 /// Left-click or Open calls `open`. `tick` runs after each round of window messages (at least
 /// every 250 ms) for the in-game bar, whose window lives on this thread too. An Update item
 /// shows at the top of the menu while GitHub has a newer release.
+/// `account`: step 1's engine view runs (--engine-view): Sign in and Sign out items for its
+/// sign-in (engine-auth.rs).
 pub fn run(
     mut status: watch::Receiver<Status>,
     stopped: Receiver<()>,
     updater: &std::sync::Arc<Updater>,
+    account: Option<std::sync::Arc<crate::engine_auth::Auth>>,
     open: impl Fn(),
     mut tick: impl FnMut(),
 ) -> anyhow::Result<Exit> {
     let open_item = MenuItem::new("Open", true, None);
     let quit_item = MenuItem::new("Quit", true, None);
     let update_item = MenuItem::new("Update", true, None);
+    let sign_in_item = MenuItem::new("Sign in", true, None);
+    let sign_out_item = MenuItem::new("Sign out", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&open_item, &quit_item])?;
+    menu.append(&open_item)?;
+    if account.is_some() {
+        menu.append_items(&[&sign_in_item, &sign_out_item])?;
+    }
+    menu.append(&quit_item)?;
     // Generation of the updater last shown, and whether the Update item is in the menu.
     let mut update_seen = u64::MAX;
     let mut update_shown = false;
@@ -122,6 +131,16 @@ pub fn run(
             }
             if event.id == *update_item.id() {
                 updater.install();
+            }
+            if let Some(account) = &account {
+                if event.id == *sign_in_item.id()
+                    && let Err(err) = account.start()
+                {
+                    tracing::warn!("Sign-in not started: {err}");
+                }
+                if event.id == *sign_out_item.id() {
+                    account.sign_out();
+                }
             }
         }
 

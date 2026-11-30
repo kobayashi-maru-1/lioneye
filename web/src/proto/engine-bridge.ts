@@ -22,6 +22,11 @@ const ipc = (window as unknown as { ipc?: Ipc }).ipc;
 /** True in the engine view: the exe's bridge is here. */
 export const ENGINE_VIEW = ipc !== undefined;
 
+/** One line in the exe's log (engine view only; the window is never shown). */
+export function bridgeLog(text: string) {
+  ipc?.postMessage(`log:${text}`);
+}
+
 /** Where the last handled log line ended, and in which log (kept across reloads). */
 const POSITION_KEY = "lioneye-log-position";
 /**
@@ -46,10 +51,18 @@ function keptPosition(): Position | null {
   }
 }
 
+type Waiting = {
+  message: string;
+  /** Sent again to the next session when this one ends unanswered (session storage). */
+  durable: boolean;
+  resolve(answer: BridgeAnswer): void;
+  reject(error: Error): void;
+};
+
 /** Requests waiting for the exe's answer, by id. */
-const waiting = new Map<number, { resolve(answer: BridgeAnswer): void; reject(error: Error): void }>();
-/** Requests made before the page's session opened: sent when it does. */
-let unsent: string[] = [];
+const waiting = new Map<number, Waiting>();
+/** Ids of requests to send when the page's session opens, oldest first. */
+let unsent: number[] = [];
 let nextRequest = 1;
 /** Whether a socket (the exe's session for this page) is open. */
 let sessionOpen = () => false;
@@ -57,16 +70,19 @@ let sessionOpen = () => false;
 export type BridgeAnswer = { status: number; body: string };
 
 /**
- * Asks the exe (engine view only): `kind` is "data", "character", "ggg-characters" or
- * "ggg-character" (server.rs bridge_request). Made before the page's session opens, it's
- * sent once it does. Rejects with a guide message when this isn't the engine view, the
- * session ends first, or the exe doesn't answer in `timeoutMs` (its own downloads allow
- * a minute each).
+ * Asks the exe (engine view only): `kind` is "data", "character", "ggg-characters",
+ * "ggg-character" or the session store's "auth-get", "auth-set", "auth-remove"
+ * (server.rs bridge_request). Made before the page's session opens, it's sent once it
+ * does. Rejects with a guide message when this isn't the engine view, the session ends
+ * first, or the exe doesn't answer in `timeoutMs` (its own downloads allow a minute
+ * each). `durable`: a session that ends unanswered doesn't reject it; it goes to the next
+ * one (in order), until `timeoutMs`.
  */
 export function bridgeRequest(
   kind: string,
   params: Record<string, unknown>,
   timeoutMs = 200_000,
+  durable = false,
 ): Promise<BridgeAnswer> {
   if (!ipc) return Promise.reject(new Error("Lioneye not reached. Retry."));
   const id = nextRequest++;
@@ -75,7 +91,10 @@ export function bridgeRequest(
       waiting.delete(id);
       reject(new Error("Lioneye didn't answer. Retry."));
     }, timeoutMs);
+    const message = `ws:req:${id}|${kind}|${JSON.stringify(params)}`;
     waiting.set(id, {
+      message,
+      durable,
       resolve(answer) {
         window.clearTimeout(timer);
         resolve(answer);
@@ -85,17 +104,32 @@ export function bridgeRequest(
         reject(error);
       },
     });
-    const message = `ws:req:${id}|${kind}|${JSON.stringify(params)}`;
     if (sessionOpen()) ipc.postMessage(message);
-    else unsent.push(message);
+    else unsent.push(id);
   });
 }
 
-/** The page's session ended: its unanswered requests never will be. */
-function failWaiting() {
-  for (const request of waiting.values()) request.reject(new Error("Lioneye not reached. Retry."));
-  waiting.clear();
+/** Sends the requests waiting for a session, oldest first. */
+function sendUnsent(post: (message: string) => void) {
+  const ids = unsent.sort((a, b) => a - b);
   unsent = [];
+  for (const id of ids) {
+    const request = waiting.get(id);
+    if (request) post(request.message);
+  }
+}
+
+/** The page's session ended: its unanswered requests never will be, but durable ones go again. */
+function failWaiting() {
+  for (const [id, request] of [...waiting]) {
+    if (request.durable) {
+      if (!unsent.includes(id)) unsent.push(id);
+      continue;
+    }
+    waiting.delete(id);
+    request.reject(new Error("Lioneye not reached. Retry."));
+  }
+  unsent = unsent.filter((id) => waiting.has(id));
 }
 
 if (ipc) install(ipc);
@@ -142,9 +176,7 @@ function install(ipc: Ipc) {
       if (this.readyState !== 0) return;
       this.readyState = 1;
       // Requests made while no session was open go to this one.
-      const queued = unsent;
-      unsent = [];
-      for (const message of queued) ipc.postMessage(message);
+      sendUnsent((message) => ipc.postMessage(message));
       this.fire("open", new Event("open"));
     }
 
@@ -226,6 +258,9 @@ function install(ipc: Ipc) {
             window.dispatchEvent(new CustomEvent("lioneye-proto-setup", { detail: json }));
           } else if (text.startsWith("res:")) {
             answer(text.slice("res:".length));
+          } else if (text === "auth-stored" || text === "auth-sign-out") {
+            // The exe's sign-in (engine-auth.ts takes it); never the guide's.
+            window.dispatchEvent(new CustomEvent("lioneye-auth", { detail: text }));
           } else if (text === "session-closed") {
             // The exe ended this page's session (engine-view.rs; e.g. it fell behind on a
             // big resume): the guide reconnects, and the new session resumes from the kept
