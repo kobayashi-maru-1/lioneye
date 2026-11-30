@@ -9,10 +9,13 @@
 //   a closed channel again), or when it isn't joined for a minute (doubling to 10 minutes).
 // - Left at once on sign-out; a session that's only missing from a read is left after 3
 //   checks in a row.
+// - Its presence also carries the exe's current token for lioneye:// links
+//   (log-api/src/pc-links.rs), announced again each time the exe makes a new one;
+//   /link-test.html builds its links from it.
 // - Test messages from /live-test.html ("test" broadcasts) are logged in the exe's log with
 //   their delay and answered with an "ack" broadcast.
 
-import { bridgeLog } from "./engine-bridge";
+import { bridgeLog, currentLinkToken } from "./engine-bridge";
 import type { Channel, Client } from "./engine-auth";
 
 const DEVICE_KEY = "lioneye-device-id";
@@ -90,9 +93,7 @@ async function join(sb: Client, account: string) {
         failures = 0;
         bridgeLog(`live: joined${entry.joins > 1 ? ` again (${entry.joins})` : ""}`);
         // Presence is per connection: announced again on every join.
-        void channel
-          .track({ device: deviceId(), build: __LIONEYE_BUILD__, at: new Date().toISOString() })
-          .then((answer) => answer !== "ok" && bridgeLog(`live: presence not announced (${answer})`));
+        announce(channel);
       } else {
         entry.notJoinedSince ??= Date.now();
         bridgeLog(`live: ${status}${error ? ` (${error.message})` : ""}`);
@@ -103,6 +104,22 @@ async function join(sb: Client, account: string) {
       }
     });
 }
+
+/** This engine view in the channel's presence: its device, build and link token. */
+function announce(channel: Channel) {
+  void channel
+    .track({ device: deviceId(), build: __LIONEYE_BUILD__, link: currentLinkToken(), at: new Date().toISOString() })
+    .then((answer) => answer !== "ok" && bridgeLog(`live: presence not announced (${answer})`))
+    .catch((error) => bridgeLog(`live: presence not announced (${String(error)})`));
+}
+
+/** A new link token: announced at once while joined (a join announces it otherwise). */
+window.addEventListener("lioneye-link-token", () => {
+  if (current && !current.notJoinedSince) {
+    announce(current.channel);
+    bridgeLog("live: new link token announced");
+  }
+});
 
 async function leave(sb: Client, why: string) {
   if (!current) return;

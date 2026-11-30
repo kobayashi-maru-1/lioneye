@@ -13,6 +13,8 @@
 // - "req:<id>|<kind>|<JSON>" asks the exe for game data and characters, "res:<id>|<status>|
 //   <body>" answers (bridgeRequest; log-api/src/server.rs bridge_request)
 // - a new deploy (/version.json) reloads the page once the game is quiet
+// - "link-token:<token>": the current one-time token for lioneye:// links, which the page
+//   announces in its presence (engine-live.ts; log-api/src/pc-links.rs)
 // Anywhere else (a browser tab, the exe's own guide) nothing changes. Imported first.
 
 type Ipc = { postMessage(body: string): void };
@@ -25,6 +27,13 @@ export const ENGINE_VIEW = ipc !== undefined;
 /** One line in the exe's log (engine view only; the window is never shown). */
 export function bridgeLog(text: string) {
   ipc?.postMessage(`log:${text}`);
+}
+
+/** The exe's current token for lioneye:// links (32 hex characters), once it's sent one. */
+let linkToken: string | null = null;
+
+export function currentLinkToken() {
+  return linkToken;
 }
 
 /** Where the last handled log line ended, and in which log (kept across reloads). */
@@ -261,6 +270,13 @@ function install(ipc: Ipc) {
           } else if (text === "auth-stored" || text === "auth-sign-out") {
             // The exe's sign-in (engine-auth.ts takes it); never the guide's.
             window.dispatchEvent(new CustomEvent("lioneye-auth", { detail: text }));
+          } else if (text.startsWith("link-token:")) {
+            // Never the guide's: engine-live.ts announces it.
+            const token = text.slice("link-token:".length);
+            if (/^[0-9a-f]{32}$/.test(token) && token !== linkToken) {
+              linkToken = token;
+              window.dispatchEvent(new Event("lioneye-link-token"));
+            }
           } else if (text === "session-closed") {
             // The exe ended this page's session (engine-view.rs; e.g. it fell behind on a
             // big resume): the guide reconnects, and the new session resumes from the kept

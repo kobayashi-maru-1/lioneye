@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link test</title>
+<!-- Step 1 prototype (plans/web-app.md section 5, the "lioneye:// registration" test):
+     lioneye:// links built from the one-time token the engine view announces in its
+     presence on the member's private channel (web/src/proto/engine-live.ts). Each link
+     starts lioneye.exe --link, which hands it to the running exe over its pipe; the exe's
+     log shows what it did with it (log-api/src/pc-links.rs). Also shows each browser's
+     "Open Lioneye?" prompt. Signs in with this browser's session from /signin-test.html.
+     Throwaway; removed with the web-proto branch. The URL and publishable key are public
+     by design. -->
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 24px 16px;
+         background: #14161a; color: #e6e6e6; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 16px 0; }
+  dt { color: #9aa0a6; }
+  dd { margin: 0; word-break: break-all; }
+  a { color: #f0d37a; }
+  .links { display: flex; flex-wrap: wrap; gap: 8px; }
+  .links a { padding: 6px 14px; border-radius: 6px; border: 1px solid #c9a227;
+             background: #2a2410; text-decoration: none; }
+  .links a[aria-disabled="true"] { opacity: 0.4; pointer-events: none; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #2c3036; }
+  th { color: #9aa0a6; font-weight: 500; }
+  #error { color: #ff8a80; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Link test</h1>
+  <dl>
+    <dt>Account</dt><dd id="account">Checking</dd>
+    <dt>Channel</dt><dd id="channel">Not joined</dd>
+    <dt>Engine view</dt><dd id="view">No engine view</dd>
+    <dt>Token</dt><dd id="token">Missing</dd>
+  </dl>
+  <h2>Valid token</h2>
+  <div class="links">
+    <a id="open-file" aria-disabled="true">Open file</a>
+    <a id="edit-pob" aria-disabled="true">Edit PoB</a>
+    <a id="save-pob" aria-disabled="true">Save to PoB</a>
+  </div>
+  <h2>Refused</h2>
+  <div class="links">
+    <a id="old-token" aria-disabled="true">Old token</a>
+    <a id="crafted" aria-disabled="true">Quotes</a>
+  </div>
+  <p id="error"></p>
+  <h2>Opened</h2>
+  <table>
+    <thead><tr><th>Time</th><th>Link</th><th>Expected</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script type="module">
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/+esm";
+
+  const supabase = createClient(
+    "https://gkiowgmvrwprijoxrurt.supabase.co",
+    "sb_publishable_E7wvG4MGavymu5OOfGhy9w_2ibM8fLp",
+    { auth: { flowType: "pkce", detectSessionInUrl: false, persistSession: true } },
+  );
+
+  const $ = (id) => document.getElementById(id);
+  const TOKEN = /^[0-9a-f]{32}$/;
+  // Made-up ids: the prototype exe only logs what a link asks for.
+  const BUILD = crypto.randomUUID();
+  const ROW = crypto.randomUUID();
+  let channel = null;
+
+  /** The newest engine view with a token, from the channel's presence. */
+  function newestView() {
+    const views = Object.values(channel.presenceState()).flat();
+    const withToken = views.filter((v) => TOKEN.test(String(v.link ?? "")));
+    withToken.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return { count: views.length, view: withToken[0] ?? null };
+  }
+
+  function setLink(id, href) {
+    const link = $(id);
+    if (href) {
+      link.href = href;
+      link.setAttribute("aria-disabled", "false");
+    } else {
+      link.removeAttribute("href");
+      link.setAttribute("aria-disabled", "true");
+    }
+  }
+
+  function show() {
+    const { count, view } = newestView();
+    $("view").textContent = view
+      ? `${String(view.device).slice(0, 8)} (build ${String(view.build).slice(0, 12)})`
+      : count
+        ? "No token"
+        : "No engine view";
+    $("token").textContent = view ? "Ready" : "Missing";
+    const token = view?.link;
+    setLink("open-file", token && `lioneye://open-file?token=${token}`);
+    setLink("edit-pob", token && `lioneye://edit-pob?build=${BUILD}&token=${token}`);
+    setLink("save-pob", token && `lioneye://save-pob?kind=plan&id=${ROW}&token=${token}`);
+    // Right form, wrong value: refused by the running exe.
+    setLink("old-token", view && `lioneye://open-file?token=${"0".repeat(32)}`);
+    // Quotes that would add an option if passed on as is: dropped by the --link copy.
+    setLink("crafted", token && `lioneye://open-file?token=${token}" --address 0.0.0.0:6800 "`);
+  }
+
+  const expected = {
+    "open-file": "Accepted",
+    "edit-pob": "Accepted",
+    "save-pob": "Accepted",
+    "old-token": "Refused",
+    crafted: "Dropped",
+  };
+  for (const id of Object.keys(expected)) {
+    $(id).addEventListener("click", () => {
+      const row = document.createElement("tr");
+      for (const text of [new Date().toLocaleTimeString(), $(id).textContent, expected[id]]) {
+        const cell = document.createElement("td");
+        cell.textContent = text;
+        row.append(cell);
+      }
+      $("rows").prepend(row);
+    });
+  }
+
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) {
+    $("account").innerHTML = 'Signed out · <a href="/signin-test.html">Sign in</a>';
+  } else {
+    const user = data.session.user;
+    $("account").textContent = user.email ?? user.id;
+    let notJoinedSince = Date.now();
+
+    // As in live-test.html: a channel closed or not joined for a minute is made again.
+    async function join() {
+      if (channel) await supabase.removeChannel(channel);
+      const { data } = await supabase.auth.getSession();
+      if (data.session) await supabase.realtime.setAuth(data.session.access_token);
+      notJoinedSince = Date.now();
+      const made = supabase
+        .channel(`user:${user.id}`, { config: { private: true } })
+        .on("presence", { event: "sync" }, show)
+        .subscribe((status, error) => {
+          if (channel !== made) return;
+          $("channel").textContent =
+            status === "SUBSCRIBED" ? "Joined" : `${status}${error ? ` (${error.message})` : ""}`;
+          if (status === "SUBSCRIBED") notJoinedSince = null;
+          else notJoinedSince ??= Date.now();
+        });
+      channel = made;
+    }
+
+    let joining = false;
+    setInterval(() => {
+      const closed = channel?.state === "closed";
+      if (!joining && (closed || (notJoinedSince && Date.now() - notJoinedSince > 60_000))) {
+        joining = true;
+        join()
+          .catch((error) => ($("error").textContent = `Not joined (${error?.message ?? error}). Retrying.`))
+          .finally(() => (joining = false));
+      }
+    }, 10_000);
+    await join().catch((error) => ($("error").textContent = `Not joined (${error?.message ?? error}). Retrying.`));
+  }
+</script>
+</body>
+</html>

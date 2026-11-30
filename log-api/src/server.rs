@@ -40,6 +40,8 @@ pub struct AppState {
     pub resume: Arc<watch::Sender<crate::watcher::Resume>>,
     /// Step 1: the exe's sign-in and the engine view's stored session (engine-auth.rs).
     pub auth: Arc<crate::engine_auth::Auth>,
+    /// Step 1: `lioneye://` links' one-time token, for the engine view's presence (pc-links.rs).
+    pub links: Arc<crate::pc_links::Links>,
     pub status: watch::Receiver<Status>,
     pub pob: pob::Engine,
     /// The in-game bar's settings, from the guide's Settings page (see overlay.rs).
@@ -703,6 +705,9 @@ async fn serve_client(
     let bridge = socket.is_bridge();
     let mut auth = state.auth.to_page.subscribe();
     auth.mark_changed();
+    // And the current link token, on connect and each time it changes.
+    let mut link_token = state.links.token.subscribe();
+    link_token.mark_changed();
     let mut status = state.status.clone();
     let mut overlay = state.overlay.subscribe();
     let mut tips = state.tips.subscribe();
@@ -775,6 +780,11 @@ async fn serve_client(
                         false
                     });
                 }
+            },
+            changed = link_token.changed(), if bridge => {
+                if changed.is_err() { break; }
+                let text = format!("link-token:{}", *link_token.borrow_and_update());
+                if !socket.send_text(text).await { break; }
             },
             changed = status.changed() => {
                 if changed.is_err() { break; }

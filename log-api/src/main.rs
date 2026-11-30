@@ -32,6 +32,8 @@ mod ninja_character;
 mod ninja_window;
 #[cfg(windows)]
 mod overlay;
+#[path = "pc-links.rs"]
+mod pc_links;
 mod pob;
 #[path = "pob-files.rs"]
 mod pob_files;
@@ -139,6 +141,15 @@ fn main() -> ExitCode {
     let console = attach_parent_console();
     let (_log_guards, log) = init_logging(console);
 
+    // Started by a `lioneye://` link (pc-links.rs): hand it to the running exe, nothing else.
+    #[cfg(windows)]
+    {
+        let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if raw.iter().skip(1).any(|arg| arg == "--link") {
+            return pc_links::hand_over(&raw);
+        }
+    }
+
     // With no console, a bad argument would vanish silently; show it in a box instead.
     let args = match Args::try_parse() {
         Ok(args) => args,
@@ -192,6 +203,13 @@ fn main() -> ExitCode {
     let port = url.trim_end_matches('/').rsplit(':').next().unwrap_or("6754");
     let return_host = if args.engine_return_host == "localhost" { "localhost" } else { "127.0.0.1" };
     let auth = std::sync::Arc::new(engine_auth::Auth::new(&format!("http://{return_host}:{port}"), session_file));
+    // Step 1: `lioneye://` links and their one-time token (pc-links.rs), with the engine view.
+    let links = std::sync::Arc::new(pc_links::Links::new());
+    #[cfg(windows)]
+    if args.engine_view.is_some() {
+        pc_links::register();
+        runtime.spawn(pc_links::serve(links.clone()));
+    }
     let (status_tx, status_rx) = watch::channel(watcher::Status::Waiting);
     // The in-game bar's place and settings from the last run.
     #[cfg(windows)]
@@ -232,6 +250,7 @@ fn main() -> ExitCode {
         log: log_tx.clone(),
         resume: std::sync::Arc::new(resume_tx),
         auth: auth.clone(),
+        links,
         status: status_rx.clone(),
         pob: pob::Engine::start(move || guides_open.any_open()),
         overlay: std::sync::Arc::new(overlay_tx),

@@ -317,7 +317,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -348,7 +348,7 @@ fn percent(text: &str) -> String {
 }
 
 #[cfg(windows)]
-fn random(len: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn random(len: usize) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
     let mut bytes = vec![0u8; len];
     let status = unsafe {
@@ -358,7 +358,7 @@ fn random(len: usize) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(windows))]
-fn random(len: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn random(len: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut bytes = vec![0u8; len];
     std::fs::File::open("/dev/urandom")
