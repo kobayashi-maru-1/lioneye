@@ -895,6 +895,16 @@ mod tests {
         assert!(signed.signed);
         assert!(signed.installable("0.4.36"));
         assert!(!signed.installable("0.4.37"));
+        // The web app's release (plans/web-app.md section 9): newer, but no lioneye.zip, so
+        // a current exe offers nothing. Checked live on 2026-11-30 with a test release.
+        let web = parse_release(
+            br#"{"tag_name":"v1.0.0","assets":[{"name":"lioneye-web.zip"},{"name":"lioneye-web.zip.minisig"}]}"#,
+        )
+        .unwrap();
+        assert!(newer(&web.tag, "0.4.76"));
+        assert_eq!(web.sha256, None);
+        assert!(!web.signed);
+        assert!(!web.installable("0.4.76"));
     }
 
     /// The key built into the exe reads.
