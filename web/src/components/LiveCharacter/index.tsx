@@ -9,6 +9,7 @@ import {
   liveAccountAtom,
   liveCharacterAtom,
   liveLinkAtom,
+  liveReadAtAtom,
   liveRefreshAtom,
   liveStatsAtom,
   liveStatusAtom,
@@ -33,6 +34,12 @@ const CHECK_EVERY = 3 * 60 * 1000;
 const LEVEL_UP_GAP = 5 * 60 * 1000;
 /** A change on poe.ninja reads the character only this long after the last read. */
 const CHANGE_GAP = 10 * 60 * 1000;
+/**
+ * A page load reads the character only this long after the last read; sooner, the saved
+ * one is shown (a reload, a restart, the engine view coming back after a crash or deploy).
+ * Refresh always reads.
+ */
+const LOAD_GAP = 10 * 60 * 1000;
 
 /**
  * Keeps your live character current: reads it (from pathofexile.com, as PoB's import
@@ -72,8 +79,12 @@ export function LiveCharacterSync() {
   const linkNow = useRef(link);
   linkNow.current = link;
 
-  // When the character was last read in full (level-ups wait LEVEL_UP_GAP after it).
-  const lastRead = useRef(0);
+  // When the character was last read in full (level-ups wait LEVEL_UP_GAP after it), kept
+  // across reloads.
+  const [savedReadAt, setReadAt] = useAtom(liveReadAtAtom);
+  // A time ahead of the clock (it was set back) counts as none.
+  const readAt = savedReadAt !== null && savedReadAt.at <= Date.now() ? savedReadAt : null;
+  const lastRead = useRef(readAt !== null && readAt.link === link ? readAt.at : 0);
 
   /**
    * `quiet`: a background read (a level-up, a change on poe.ninja): a failure leaves the
@@ -102,6 +113,7 @@ export function LiveCharacterSync() {
       setStatus({ kind: "loading" });
       const character = await fetchLiveCharacter(target, quiet);
       if (id !== latest.current || target !== linkNow.current) return;
+      setReadAt({ link: target, at: lastRead.current });
       // poe.ninja didn't say (0): keep the version known, so the next check isn't a change.
       setLive(
         character.version === 0 && version.current !== null
@@ -131,6 +143,8 @@ export function LiveCharacterSync() {
 
   // A new link (or Refresh): read it now.
   const shownLink = useRef<string | null>(link);
+  // Refresh's count when the page loaded: until it changes, a load may skip the read.
+  const loadRefresh = useRef(refresh);
   useEffect(() => {
     if (link === null) {
       latest.current++;
@@ -145,6 +159,18 @@ export function LiveCharacterSync() {
     }
     const changed = shownLink.current !== link;
     shownLink.current = link;
+    // The page just loaded (no Refresh since) with this character read recently: show the
+    // saved one. Same answer if the effect runs twice (React's dev mode).
+    if (
+      refresh === loadRefresh.current &&
+      !changed &&
+      live !== null &&
+      readAt?.link === link &&
+      Date.now() - readAt.at < LOAD_GAP
+    ) {
+      setSettled(true);
+      return;
+    }
     if (changed) setLive(null);
     read(link, false);
   }, [link, refresh]);

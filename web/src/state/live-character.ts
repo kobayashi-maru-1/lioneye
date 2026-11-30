@@ -76,6 +76,16 @@ export const liveCharacterAtom = persistentAtom<LiveCharacter | null>(
   0,
 );
 
+/**
+ * When that character was last read in full (ms since 1970), kept across reloads: a page
+ * load soon after doesn't read it again, and level-up reads keep their gap.
+ */
+export const liveReadAtAtom = persistentAtom<{ link: string; at: number } | null>(
+  "live-character-read-at",
+  null,
+  0,
+);
+
 /** Reading it now, or why the last read failed. */
 export const liveStatusAtom = atom<
   { kind: "idle" } | { kind: "loading" } | { kind: "error"; message: string }
