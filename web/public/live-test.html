@@ -38,7 +38,7 @@
   <dl>
     <dt>Account</dt><dd id="account">Checking</dd>
     <dt>Channel</dt><dd id="channel">Not joined</dd>
-    <dt>Engine views</dt><dd id="views">None</dd>
+    <dt>Engine views</dt><dd id="views">No engine views</dd>
     <dt>Run</dt><dd id="run"></dd>
     <dt>Sent</dt><dd id="sent">0</dd>
     <dt>Answered</dt><dd id="answered">0</dd>
@@ -47,9 +47,9 @@
     <button id="send">Send</button>
     <label><input type="checkbox" id="auto"> Auto</label>
     <select id="every" aria-label="Interval">
-      <option value="1">Every 1 min</option>
-      <option value="3" selected>Every 3 min</option>
-      <option value="5">Every 5 min</option>
+      <option value="1">1 min</option>
+      <option value="3" selected>3 min</option>
+      <option value="5">5 min</option>
     </select>
   </div>
   <p id="error"></p>
@@ -137,7 +137,7 @@
     const views = Object.values(channel.presenceState()).flat();
     $("views").textContent = views.length
       ? views.map((v) => `${String(v.device).slice(0, 8)} (build ${String(v.build).slice(0, 12)})`).join(", ")
-      : "None";
+      : "No engine views";
   }
 
   function schedule() {
@@ -146,7 +146,7 @@
   }
 
   function sendNow() {
-    send().catch((error) => ($("error").textContent = `Not sent: ${error?.message ?? error}`));
+    send().catch((error) => ($("error").textContent = `Not sent (${error?.message ?? error}). Retry.`));
   }
 
   $("send").addEventListener("click", sendNow);
@@ -157,7 +157,7 @@
   setInterval(() => {
     for (const { at, row } of sent.values()) {
       if (row.cells[3].textContent === "Waiting" && Date.now() - at > 60_000) {
-        row.cells[3].textContent = "None";
+        row.cells[3].textContent = "No answer";
         row.cells[3].className = "missing";
       }
     }
@@ -165,7 +165,7 @@
 
   const { data } = await supabase.auth.getSession();
   if (!data.session) {
-    $("account").innerHTML = 'Signed out. <a href="/signin-test.html">Sign in</a>';
+    $("account").innerHTML = 'Signed out · <a href="/signin-test.html">Sign in</a>';
     $("send").disabled = true;
   } else {
     const user = data.session.user;
@@ -199,7 +199,7 @@
       if (!joining && (closed || (notJoinedSince && Date.now() - notJoinedSince > 60_000))) {
         joining = true;
         join()
-          .catch((error) => ($("error").textContent = `Not joined: ${error?.message ?? error}`))
+          .catch((error) => ($("error").textContent = `Not joined (${error?.message ?? error}). Retrying.`))
           .finally(() => (joining = false));
       }
     }, 10_000);
