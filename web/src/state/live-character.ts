@@ -1,5 +1,6 @@
 import { persistentAtom } from ".";
 import type { Stats } from "../components/PobStats";
+import { WEB_MODE, bridgeCharacters, bridgeLiveCharacter } from "../proto/web-mode";
 import { atom } from "jotai";
 
 /**
@@ -38,6 +39,8 @@ export interface ListedCharacter {
 
 /** The characters on an account's public poe.ninja profile. */
 export async function fetchLiveCharacters(account: string) {
+  // lioneye.dev (step 1 prototype): pathofexile.com's list, through the exe's bridge.
+  if (WEB_MODE) return bridgeCharacters(account);
   let response: Response;
   try {
     response = await fetch(
@@ -166,6 +169,9 @@ export async function askNinjaRefresh(
 
 /** The character's current data version on poe.ninja. */
 export async function fetchLiveVersion(link: string) {
+  // lioneye.dev (step 1 prototype): poe.ninja's change check isn't used (it's behind bot
+  // protection); level-ups and Refresh read the character.
+  if (WEB_MODE) throw new Error("Not on the web yet.");
   return (await ask<{ version: number }>("/api/ninja/version", link)).version;
 }
 
@@ -175,6 +181,8 @@ export async function fetchLiveVersion(link: string) {
  * pathofexile.com's limits for Refresh.
  */
 export function fetchLiveCharacter(link: string, background = false) {
+  // lioneye.dev (step 1 prototype): the exe's pathofexile.com answers, imported by the worker.
+  if (WEB_MODE) return bridgeLiveCharacter(link, background);
   return ask<LiveCharacter>(
     "/api/ninja/character",
     link,

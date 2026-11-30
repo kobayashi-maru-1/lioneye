@@ -175,6 +175,9 @@ fn main() -> ExitCode {
     updater.start_checks();
 
     let (lines_tx, _) = broadcast::channel::<String>(256);
+    // Room for an engine view's resume (step 1), which reads many lines back at once.
+    let (log_tx, _) = broadcast::channel::<std::sync::Arc<watcher::LogLine>>(16384);
+    let (resume_tx, resume_rx) = watch::channel::<watcher::Resume>(None);
     let (status_tx, status_rx) = watch::channel(watcher::Status::Waiting);
     // The in-game bar's place and settings from the last run.
     #[cfg(windows)]
@@ -212,6 +215,8 @@ fn main() -> ExitCode {
         pob_saved: pob_saved_tx.clone(),
         settings: settings.clone(),
         lines: lines_tx.clone(),
+        log: log_tx.clone(),
+        resume: std::sync::Arc::new(resume_tx),
         status: status_rx.clone(),
         pob: pob::Engine::start(move || guides_open.any_open()),
         overlay: std::sync::Arc::new(overlay_tx),
@@ -268,7 +273,7 @@ fn main() -> ExitCode {
     runtime.spawn(async move {
         let res = tokio::select! {
             res = server::serve(listener, state) => res,
-            res = watcher::run(log_path, heart_beat, lines_tx, status_tx, zone_tx) => res,
+            res = watcher::run(log_path, heart_beat, log_tx, status_tx, zone_tx, resume_rx) => res,
         };
         let _ = done_tx.send(res.map_err(|err| err.to_string()));
     });

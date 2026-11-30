@@ -1,6 +1,21 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { type Plugin, defineConfig } from "vite";
 import { dropWebOnly } from "./vite-web-only.ts";
+
+// This build's id: the engine view (step 1 prototype, web/src/proto/engine-bridge.ts)
+// compares it with the deployed /version.json and reloads itself when they differ.
+const BUILD = `${process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ?? "local"}-${Date.now()}`;
+
+/** /version.json, with this build's id (the web build only). */
+function versionFile(): Plugin {
+  return {
+    name: "lioneye-version-file",
+    apply: "build",
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "version.json", source: JSON.stringify({ build: BUILD }) });
+    },
+  };
+}
 
 // https://vitejs.dev/config/
 // Builds the copy that lioneye.exe serves, from the root: the guide (index.html) and the
@@ -20,6 +35,7 @@ export default defineConfig(({ mode }) => ({
   },
   // The PoB worker is a module worker: it imports the runtime from /pob/runtime/ at run time.
   worker: { format: "es" },
+  define: { __LIONEYE_BUILD__: JSON.stringify(BUILD) },
   // This PC only: through the proxy, another device would reach the exe as if it were the
   // guide on this PC (the PoB file requests trust that).
   server: {
@@ -29,5 +45,5 @@ export default defineConfig(({ mode }) => ({
       "/api": { target: "http://127.0.0.1:6754" },
     },
   },
-  plugins: [react(), ...(mode === "desktop" ? [dropWebOnly()] : [])],
+  plugins: [react(), ...(mode === "desktop" ? [dropWebOnly()] : [versionFile()])],
 }));

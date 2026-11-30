@@ -254,6 +254,21 @@ pub fn fetch(account: &str, name: &str, background: bool) -> Result<Fetched, Str
     })
 }
 
+/// Step 1 prototype (the engine view's "read the character list"): `account`'s characters
+/// as pathofexile.com lists them (get-characters' answer, as JSON). One request; the list
+/// ignores the account name's capitals. Blocking.
+pub fn characters(account: &str, background: bool) -> Result<String, String> {
+    let account = account_name(account).ok_or_else(|| "Account name invalid. Use Name#1234".to_string())?;
+    room(1, if background { RESERVE } else { 0 })?;
+    let account = account.replace('#', "%23");
+    let list = page(&format!("{HOST}/get-characters?accountName={account}&realm=pc"), WRONG_ACCOUNT)?;
+    if !list.is_array() {
+        warn!("pathofexile.com's character list isn't a list");
+        return Err(NOT_REACHED.into());
+    }
+    Ok(list.to_string())
+}
+
 /// A build's XML as a PoB code: zlib, then URL-safe base64 (as PoB's Generate does).
 pub fn pob_code(xml: &str) -> String {
     use std::io::Write;

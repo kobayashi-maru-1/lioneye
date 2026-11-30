@@ -19,7 +19,7 @@ use tokio::{
     net::TcpListener,
     sync::{broadcast, watch},
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::pob;
 use crate::watcher::Status;
@@ -32,7 +32,12 @@ struct Assets;
 
 #[derive(Clone)]
 pub struct AppState {
+    /// Messages for every page: the bar's presses passed back (jump:, tick:, tree:, …).
     pub lines: broadcast::Sender<String>,
+    /// The game log's lines for the guide, with their positions (watcher.rs).
+    pub log: broadcast::Sender<Arc<crate::watcher::LogLine>>,
+    /// Step 1: the engine view's "resume from position N of log F" (watcher.rs).
+    pub resume: Arc<watch::Sender<crate::watcher::Resume>>,
     pub status: watch::Receiver<Status>,
     pub pob: pob::Engine,
     /// The in-game bar's settings, from the guide's Settings page (see overlay.rs).
@@ -347,17 +352,24 @@ async fn character(
     if !local_origin(&headers) || !local_host(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    match read_character(&state, query.name).await {
+        Ok(log) => Json(log).into_response(),
+        Err(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
+    }
+}
+
+/// The character read back from the game's log (null when there's none yet), or why not.
+async fn read_character(state: &AppState, name: Option<String>) -> Result<serde_json::Value, String> {
     let path = match &*state.status.borrow() {
         Status::Watching(path) => crate::character_log::history_file(path),
-        Status::Waiting => return Json(serde_json::Value::Null).into_response(),
+        Status::Waiting => return Ok(serde_json::Value::Null),
     };
-    let name = query.name.filter(|n| !n.is_empty() && n.len() <= 64);
+    let name = name.filter(|n| !n.is_empty() && n.len() <= 64);
     let scan = move || crate::character_log::scan_cached(&path, name.as_deref());
     match tokio::task::spawn_blocking(scan).await {
-        Ok(Ok(Some(log))) => Json(log).into_response(),
-        Ok(Ok(None)) => Json(serde_json::Value::Null).into_response(),
-        Ok(Err(err)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Log not read: {err}")).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(Ok(log)) => Ok(serde_json::to_value(log).unwrap_or_default()),
+        Ok(Err(err)) => Err(format!("Log not read: {err}")),
+        Err(_) => Err("Log not read".into()),
     }
 }
 
@@ -476,13 +488,106 @@ pub async fn bridge_client(
 }
 
 /// What the engine view may send: the plan's bridge list (the bar's tooltips and settings,
-/// its presses passed back, jumps). Never the guide's saved data (your guide window keeps
-/// that), links to open, or files to watch.
+/// its presses passed back, jumps, where to resume the log, its requests for game data and
+/// characters). Never the guide's saved data (your guide window keeps that), links to
+/// open, or files to watch.
 fn bridge_allowed(text: &str) -> bool {
     text == "guide"
-        || ["overlay:", "tip:", "tick:", "tree:", "gems:", "gear:", "loadout:", "jump:"]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
+        || [
+            "overlay:", "tip:", "tick:", "tree:", "gems:", "gear:", "loadout:", "jump:", "resume:",
+            "req:",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
+/// "resume:<position>|<log id>" → the position and id.
+fn resume_request(rest: &str) -> Option<(u64, String)> {
+    let (position, id) = rest.split_once('|')?;
+    let position = position.parse().ok()?;
+    let ok = (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    ok.then(|| (position, id.to_string()))
+}
+
+/// The most engine view requests answered at once; more wait for a free one.
+const MAX_REQUESTS: usize = 4;
+
+/// Step 1 (plans/web-app.md, the bridge's "character info", "pathofexile.com's answers for
+/// a character import" and "GGG trade data"): what a guide page fetches from /api today,
+/// asked by the engine view as "req:<id>|<kind>|<JSON params>" and answered
+/// "res:<id>|<HTTP status>|<body>":
+/// - `data` {name}: a trade site list (trade-leagues, trade-stats, trade-items)
+/// - `character` {name}: the character read back from the game's log (JSON or null)
+/// - `ggg-characters` {account, background}: the account's list from pathofexile.com
+/// - `ggg-character` {account, name, background}: a character's list entry, items and
+///   passives from pathofexile.com, for PoB's import in the page's worker
+async fn bridge_request(state: AppState, to_page: tokio::sync::mpsc::UnboundedSender<String>, rest: String) {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_REQUESTS);
+    let Some((id, rest)) = rest.split_once('|') else { return };
+    if !(1..=12).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return;
+    }
+    let (kind, params) = rest.split_once('|').unwrap_or((rest, "{}"));
+    let params: serde_json::Value = serde_json::from_str(params).unwrap_or_default();
+    let param = |name: &str| params.get(name).and_then(|v| v.as_str()).map(str::to_string);
+    let background = params.get("background").and_then(|v| v.as_bool()).unwrap_or(false);
+    let Ok(_slot) = SLOTS.acquire().await else { return };
+    let started = Instant::now();
+    let answer: Result<String, (u16, String)> = match kind {
+        "data" => match param("name").as_deref() {
+            Some(name @ ("trade-leagues" | "trade-stats" | "trade-items")) => {
+                match web_data::Source::parse(name, None, None) {
+                    Some(source) => web_data::fetch(source)
+                        .await
+                        .map(|json| String::from_utf8_lossy(&json).into_owned())
+                        .map_err(|msg| (502, msg)),
+                    None => Err((404, "Not served. Update Lioneye".into())),
+                }
+            }
+            _ => Err((404, "Not served. Update Lioneye".into())),
+        },
+        "character" => read_character(&state, param("name"))
+            .await
+            .map(|log| log.to_string())
+            .map_err(|msg| (500, msg)),
+        "ggg-characters" => {
+            let account = param("account").unwrap_or_default();
+            blocking(move || crate::ggg_character::characters(&account, background)).await
+        }
+        "ggg-character" => {
+            let account = param("account").unwrap_or_default();
+            let name = param("name").unwrap_or_default();
+            blocking(move || {
+                crate::ggg_character::fetch(&account, &name, background).map(|fetched| {
+                    serde_json::json!({
+                        "entry": fetched.entry,
+                        "items": fetched.items,
+                        "passives": fetched.passives,
+                        "name": fetched.name,
+                        "class": fetched.class,
+                        "level": fetched.level,
+                    })
+                    .to_string()
+                })
+            })
+            .await
+        }
+        _ => Err((404, "Not served. Update Lioneye".into())),
+    };
+    let (status, body) = match answer {
+        Ok(body) => (200, body),
+        Err(failed) => failed,
+    };
+    info!("Engine view request {}: {status} in {}ms", kind.chars().take(20).collect::<String>().escape_debug(), started.elapsed().as_millis());
+    let _ = to_page.send(format!("res:{id}|{status}|{body}"));
+}
+
+/// A blocking read (curl) on the blocking pool: its answer, or 502 and why not.
+async fn blocking(read: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, (u16, String)> {
+    match tokio::task::spawn_blocking(read).await {
+        Ok(answer) => answer.map_err(|msg| (502, msg)),
+        Err(_) => Err((500, "Not read. Retry".into())),
+    }
 }
 
 /// A page's connection: its WebSocket, or the engine view's message channel.
@@ -535,6 +640,7 @@ async fn serve_client(
     page: Option<u64>,
 ) {
     let mut lines = state.lines.subscribe();
+    let mut log = state.log.subscribe();
     let mut status = state.status.clone();
     let mut overlay = state.overlay.subscribe();
     let mut tips = state.tips.subscribe();
@@ -568,6 +674,30 @@ async fn serve_client(
                     if !socket.send_text(line).await { break; }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            line = log.recv() => match line {
+                Ok(line) => {
+                    // The engine view gets each line's position (it resumes from the last
+                    // one it handled); pages get the line, never a resume's replays.
+                    let text = if socket.is_bridge() {
+                        format!("line:{}|{}|{}", line.end, line.file, line.text)
+                    } else if line.replay {
+                        continue;
+                    } else {
+                        line.text.clone()
+                    };
+                    if !socket.send_text(text).await { break; }
+                }
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    // The engine view's session ends instead: it reconnects and resumes from
+                    // the last line it handled, so none are lost.
+                    if socket.is_bridge() {
+                        warn!("Engine view fell {missed} log lines behind: ending its session to resume");
+                        break;
+                    }
+                    continue;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             changed = status.changed() => {
@@ -610,6 +740,16 @@ async fn serve_client(
                         if !socket.is_bridge() && let Some(id) = state.guides.connected() {
                             let text = format!("jump:{id}");
                             if !socket.send_text(text).await { break; }
+                        }
+                    } else if let Some(rest) = text.strip_prefix("resume:").filter(|_| socket.is_bridge()) {
+                        // The engine view's kept position: the watcher reads on from there.
+                        if let Some(resume) = resume_request(rest) {
+                            info!("Engine view asks to resume from {} of {}", resume.0, resume.1);
+                            state.resume.send_replace(Some(resume));
+                        }
+                    } else if let Some(rest) = text.strip_prefix("req:") {
+                        if let Conn::Bridge { to_page, .. } = &socket {
+                            tokio::spawn(bridge_request(state.clone(), to_page.clone(), rest.to_string()));
                         }
                     } else if let Some(json) = text.strip_prefix("overlay:") {
                         if let Ok(update) = serde_json::from_str::<OverlayUpdate>(json) {
@@ -1048,6 +1188,21 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
         headers
+    }
+
+    #[test]
+    fn the_engine_view_sends_only_the_bridge_list() {
+        for ok in ["guide", "tip:gems:{}", "resume:12|256-00ff", "req:1|data|{}", "jump:gems"] {
+            assert!(bridge_allowed(ok), "{ok}");
+        }
+        for refused in ["state:{}", "pob-file:x", "open:https://x", "state-offer:1", "saved:x"] {
+            assert!(!bridge_allowed(refused), "{refused}");
+        }
+        assert_eq!(resume_request("1234|256-0123456789abcdef"), Some((1234, "256-0123456789abcdef".into())));
+        assert_eq!(resume_request("x|256-00"), None);
+        assert_eq!(resume_request("12|"), None);
+        assert_eq!(resume_request("12|bad id"), None);
+        assert_eq!(resume_request(&format!("12|{}", "a".repeat(41))), None);
     }
 
     #[test]

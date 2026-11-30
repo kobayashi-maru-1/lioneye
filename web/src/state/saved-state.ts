@@ -116,9 +116,17 @@ export function storageSnapshot(): Record<string, string> {
   return snapshot;
 }
 
+/**
+ * Kept through a restore: the engine view's log position (step 1 prototype,
+ * web/src/proto/engine-bridge.ts), which belongs to this window, not the guide's data.
+ */
+const KEPT_KEYS = ["lioneye-log-position"];
+
 /** Replaces storage with the exe's copy. */
 export function restoreStorage(snapshot: Record<string, string>) {
+  const kept = KEPT_KEYS.map((key) => [key, localStorage.getItem(key)] as const);
   localStorage.clear();
   for (const [key, value] of Object.entries(snapshot))
-    if (typeof value === "string") localStorage.setItem(key, value);
+    if (typeof value === "string" && !KEPT_KEYS.includes(key)) localStorage.setItem(key, value);
+  for (const [key, value] of kept) if (value !== null) localStorage.setItem(key, value);
 }

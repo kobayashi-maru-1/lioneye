@@ -1,5 +1,6 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -98,6 +99,25 @@ fn last_place(path: &Path, end: u64, places: &RegexSet) -> Option<bool> {
         .find_map(|line| in_zone(places, line))
 }
 
+/// A log line for the guide, with where it ends in the log: step 1's engine view keeps the
+/// last one it handled and resumes from there (plans/web-app.md section 7, "No lost lines").
+#[derive(Debug)]
+pub struct LogLine {
+    pub text: String,
+    /// The position just past the line.
+    pub end: u64,
+    /// The log's id (log_reader::file_id).
+    pub file: Arc<str>,
+    /// Read again for an engine view's resume: guide pages had it already.
+    pub replay: bool,
+}
+
+/// "Resume from position N of the log with id F", from the engine view (step 1).
+pub type Resume = Option<(u64, String)>;
+
+/// A resume further back than this starts from the end instead (as with no resume).
+const MAX_RESUME_GAP: u64 = 32 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     /// Looking for a running PoE client
@@ -122,12 +142,14 @@ impl Status {
 /// the log set on the command line or in Settings (None: found from the running game); a
 /// change starts over with it. `in_zone` follows whether you're in a zone (true) or at
 /// login or character select (false); None while no log is read or it doesn't say.
+/// `resume`: the engine view's kept position (step 1), used once a log is read.
 pub async fn run(
     mut fixed: watch::Receiver<Option<PathBuf>>,
     heart_beat: Duration,
-    lines: broadcast::Sender<String>,
+    lines: broadcast::Sender<Arc<LogLine>>,
     status: watch::Sender<Status>,
     zone: watch::Sender<Option<bool>>,
+    mut resume: watch::Receiver<Resume>,
 ) -> anyhow::Result<()> {
     let patterns = RegexSet::new(PATTERNS)?;
     let places = RegexSet::new(PLACE_PATTERNS)?;
@@ -135,6 +157,9 @@ pub async fn run(
     let read = RegexSet::new(PATTERNS.iter().chain(&PLACE_PATTERNS))?;
     let mut sys = System::new();
     let mut interval = tokio::time::interval(heart_beat);
+    // The last reader's log, id and position, when it stopped because the game closed or
+    // the log was lost (not for a changed setting).
+    let mut previous: Option<(PathBuf, String, u64)> = None;
 
     loop {
         status.send_replace(Status::Waiting);
@@ -156,8 +181,11 @@ pub async fn run(
             }
             interval.tick().await;
         };
-        // The setting changed while waiting: start over with it.
-        let Some(log_path) = log_path else { continue };
+        // The setting changed while waiting: start over with it (at the end of its log).
+        let Some(log_path) = log_path else {
+            previous = None;
+            continue;
+        };
 
         info!("Log file: {}", log_path.display());
         status.send_replace(Status::Watching(log_path.clone()));
@@ -179,14 +207,44 @@ pub async fn run(
             .unwrap_or(None);
         zone.send_replace(place);
 
+        // The same log again after the game closed (plans/web-app.md section 7): read on
+        // from where the last reader stopped; a fresh log there (a new LatestClient.txt) is
+        // read from its start. A cold start or another log starts at the end, as before.
+        if let Some((_, id, offset)) = previous.take().filter(|(path, ..)| *path == log_path) {
+            if reader.is_file(&id) {
+                if let Ok(back) = reader.resume(offset, &id, MAX_RESUME_GAP) {
+                    info!("Log read on from where it stopped ({back} bytes)");
+                }
+            } else if end <= MAX_RESUME_GAP {
+                reader.start_at(0);
+                info!("A new log: read from its start");
+            }
+        }
+
+        // Lines up to here were read before an engine view's resume: replays.
+        let mut replay_until = 0;
         let mut ticks: u32 = 0;
-        loop {
+        let stopped = loop {
             interval.tick().await;
             if fixed.has_changed().unwrap_or(false) {
                 info!("Log setting changed");
-                break;
+                break false;
             }
-            if let Err(err) = reader.read_latest(|line| {
+            if resume.has_changed().unwrap_or(false) {
+                let asked = resume.borrow_and_update().clone();
+                if let Some((position, id)) = asked {
+                    let before = reader.offset();
+                    match reader.resume(position, &id, MAX_RESUME_GAP) {
+                        Ok(back) => {
+                            replay_until = replay_until.max(before);
+                            info!("Engine view resume: from {position} ({back} bytes back)");
+                        }
+                        Err(why) => info!("Engine view resume not used: {why}"),
+                    }
+                }
+            }
+            let mut found = Vec::new();
+            if let Err(err) = reader.read_latest(|line, end| {
                 if let Some(now) = in_zone(&places, line) {
                     zone.send_if_modified(|was| {
                         let changed = *was != Some(now);
@@ -195,19 +253,34 @@ pub async fn run(
                     });
                 }
                 if patterns.is_match(line) {
-                    let _ = lines.send(line.to_string());
+                    found.push((line.to_string(), end));
                 }
             }) {
                 info!("Lost the log: {}", err);
-                break;
+                break true;
+            }
+            if !found.is_empty() {
+                let file: Arc<str> = reader.file_id().into();
+                for (n, (text, end)) in found.into_iter().enumerate() {
+                    let replay = end <= replay_until;
+                    let _ = lines.send(Arc::new(LogLine { text, end, file: file.clone(), replay }));
+                    // A resume's many lines: let the pages' tasks take them as they go.
+                    if n % 512 == 511 {
+                        tokio::task::yield_now().await;
+                    }
+                }
             }
 
             // With a found log, notice when the game closes.
             ticks = ticks.wrapping_add(1);
             if fixed_path.is_none() && ticks % 5 == 0 && !game_running(&mut sys) {
                 info!("Path of Exile closed");
-                break;
+                break true;
             }
+        };
+        if stopped {
+            // Past any resume's replays: pages had those lines already.
+            previous = Some((log_path, reader.file_id(), reader.offset().max(replay_until)));
         }
     }
 }

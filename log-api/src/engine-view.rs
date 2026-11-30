@@ -8,8 +8,14 @@
 //! own message channel instead of a socket: a page on lioneye.dev can't rely on reaching
 //! 127.0.0.1. The page's shim (web/src/proto/engine-bridge.ts) stands in for its WebSocket:
 //! - page → exe (wry's `window.ipc.postMessage`, accepted only from the app's own origin):
-//!   `ws-open` (a socket opened: a new session), `ws-close`, `ws:<text>`, `log:<text>`
+//!   `ws-open` (a socket opened: a new session), `ws-close`, `ws:<text>`, `log:<text>`,
+//!   `hb` (every 5 seconds: the page is alive, [`STALLED`])
 //! - exe → page: `window.__lioneyeBridge.deliver([<text>, ...])`, once per tick
+//!
+//! Over the session, besides a guide page's messages: log lines carry their position
+//! (`line:<end>|<log id>|<text>`), the page asks `resume:<end>|<log id>` on each connect
+//! (watcher.rs), and `req:`/`res:` carry its requests for game data and characters
+//! (server.rs `bridge_request`).
 //!
 //! The window is never shown. It has its own WebView2 folder, apart from the bar's, the
 //! poe.ninja window's and your guide's, with background throttling and the GPU off (it's
@@ -39,6 +45,11 @@ use crate::{overlay::Handle, server::AppState};
 const CLASS: &str = "LioneyeEngineView";
 /// A start that failed (no WebView2) is tried again this long after.
 const RETRY: Duration = Duration::from_secs(30);
+/// The page says "hb" this often (web/src/proto/engine-bridge.ts); any message counts.
+/// With nothing from it for [`STALLED`] (a crashed or hung WebView2 process, or the site
+/// not loaded), the window is closed and made again. wry 0.57 has no process-failed hook,
+/// so this watchdog is how the exe notices (plans/web-app.md section 7).
+const STALLED: Duration = Duration::from_secs(45);
 /// The most page messages handed over per tick; the rest wait for the next one.
 const MAX_PER_TICK: usize = 500;
 /// wry's own defaults (replaced when arguments are given), then no background throttling
@@ -76,6 +87,13 @@ pub struct EngineView {
     /// The test setup sent after each connect (`--engine-setup`), and whether it's due.
     setup: Option<String>,
     setup_due: bool,
+    /// When the page last sent anything (or the window was made).
+    heard: Instant,
+    /// Windows made again after the page went quiet, this run, and since it last spoke.
+    restarts: u32,
+    quiet_restarts: u32,
+    /// The last delivery failed (logged once).
+    undelivered: bool,
 }
 
 /// "proto-setup:{code, resetCampaign}" from a PoB code file, for the engine view's test
@@ -115,7 +133,24 @@ impl EngineView {
             session: None,
             setup,
             setup_due: false,
+            heard: Instant::now(),
+            restarts: 0,
+            quiet_restarts: 0,
+            undelivered: false,
         }
+    }
+
+    /// Closes the window (its session ends with it); the next tick makes a new one.
+    fn close(&mut self) {
+        self.session = None;
+        self.setup_due = false;
+        if let Some(window) = self.window.take() {
+            let hwnd = window.hwnd;
+            drop(window);
+            unsafe { DestroyWindow(hwnd) };
+        }
+        // Messages from the old page are dropped with it.
+        while self.ipc_rx.try_recv().is_ok() {}
     }
 
     /// Called from the tray loop (every 250 ms or so).
@@ -128,6 +163,7 @@ impl EngineView {
                 Ok(window) => {
                     self.window = Some(window);
                     self.failed = None;
+                    self.heard = Instant::now();
                 }
                 Err(err) => {
                     warn!("Engine view not started: {err}. Install the WebView2 runtime");
@@ -136,13 +172,32 @@ impl EngineView {
             }
         }
         while let Ok(body) = self.ipc_rx.try_recv() {
+            self.heard = Instant::now();
+            self.quiet_restarts = 0;
             self.from_page(body);
+        }
+        // Longer each time a new window stays silent too (offline, the site down): 45 s,
+        // then 1.5, 3, 6 and at most 12 minutes.
+        let stalled = STALLED * 2u32.pow(self.quiet_restarts.min(4));
+        if self.window.is_some() && self.heard.elapsed() >= stalled {
+            self.restarts += 1;
+            self.quiet_restarts += 1;
+            warn!(
+                "Engine view silent for {}s (WebView2 crashed or hung, or the site didn't load): \
+                 making it again (restart {})",
+                stalled.as_secs(),
+                self.restarts
+            );
+            self.close();
+            return;
         }
         self.to_page();
     }
 
     fn from_page(&mut self, body: String) {
-        if body == "ws-open" {
+        if body == "hb" {
+            // The page's heartbeat: counted above.
+        } else if body == "ws-open" {
             let (to_exe, from_page) = async_mpsc::unbounded_channel();
             let (to_page_tx, to_page) = async_mpsc::unbounded_channel();
             let task = self
@@ -169,14 +224,26 @@ impl EngineView {
     fn to_page(&mut self) {
         let (Some(session), Some(window)) = (&mut self.session, &self.window) else { return };
         let mut batch = Vec::new();
+        let mut ended = false;
         while batch.len() < MAX_PER_TICK {
-            let Ok(text) = session.to_page.try_recv() else { break };
-            batch.push(text);
+            match session.to_page.try_recv() {
+                Ok(text) => batch.push(text),
+                Err(async_mpsc::error::TryRecvError::Empty) => break,
+                // server.rs ended the session (it fell behind on the log): the page is told,
+                // reconnects and resumes from its kept position.
+                Err(async_mpsc::error::TryRecvError::Disconnected) => {
+                    ended = true;
+                    break;
+                }
+            }
         }
         // After the session's first messages (the guide's saved data among them).
         if self.setup_due && !batch.is_empty() {
             self.setup_due = false;
             batch.extend(self.setup.clone());
+        }
+        if ended {
+            batch.push("session-closed".into());
         }
         if batch.is_empty() {
             return;
@@ -184,7 +251,16 @@ impl EngineView {
         let Ok(json) = serde_json::to_string(&batch) else { return };
         let script = format!("window.__lioneyeBridge && window.__lioneyeBridge.deliver({json});");
         if let Err(err) = window.webview.evaluate_script(&script) {
-            warn!("Engine view messages not delivered ({err}). Restart the app");
+            // Once per failure, not every tick (a crashed page is made again by the watchdog).
+            if !self.undelivered {
+                warn!("Engine view messages not delivered ({err})");
+            }
+            self.undelivered = true;
+        } else {
+            self.undelivered = false;
+        }
+        if ended {
+            self.session = None;
         }
     }
 
@@ -227,12 +303,7 @@ impl EngineView {
 
 impl Drop for EngineView {
     fn drop(&mut self) {
-        self.session = None;
-        if let Some(window) = self.window.take() {
-            let hwnd = window.hwnd;
-            drop(window);
-            unsafe { DestroyWindow(hwnd) };
-        }
+        self.close();
     }
 }
 

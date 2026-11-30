@@ -1,5 +1,5 @@
 import { persistentAtom } from ".";
-import { WEB_MODE, webData } from "../proto/web-mode";
+import { WEB_MODE, bridgeCharacterLog, webData } from "../proto/web-mode";
 import { atom } from "jotai";
 import { unwrap } from "jotai/utils";
 
@@ -37,10 +37,16 @@ export async function fetchCharacterLog(
   name: string | null,
 ): Promise<CharacterLog | null> {
   try {
-    const query = name ? `?name=${encodeURIComponent(name)}` : "";
-    const response = await fetch(`/api/character${query}`);
-    if (!response.ok) return null;
-    const log = (await response.json()) as CharacterLog | null;
+    let log: CharacterLog | null;
+    if (WEB_MODE) {
+      // lioneye.dev (step 1 prototype): from the exe over the engine view's bridge.
+      log = await bridgeCharacterLog(name);
+    } else {
+      const query = name ? `?name=${encodeURIComponent(name)}` : "";
+      const response = await fetch(`/api/character${query}`);
+      if (!response.ok) return null;
+      log = (await response.json()) as CharacterLog | null;
+    }
     return log && Array.isArray(log.allocated) ? log : null;
   } catch {
     return null;
