@@ -284,6 +284,16 @@ export const activeEdgeAtom = atom(
   },
 );
 
+/**
+ * Step 1 prototype (web/src/proto/ProtoSetup.tsx): puts the campaign just before the first
+ * visit of `area` ("1_2_1"), so a replayed log entering it is the next stop.
+ */
+export const protoStartAtAreaAtom = atom(null, async (get, set, area: string) => {
+  const route = await get(routeSelector);
+  const index = route.edges.indexOf(area);
+  if (index > 0) set(activeEdgeIndex, [index - 1]);
+});
+
 /** How far (in stops) a boss's step may be from where you are to tick on its death line. */
 const BOSS_RANGE = 3;
 
