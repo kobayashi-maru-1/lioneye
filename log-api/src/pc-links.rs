@@ -11,7 +11,10 @@
 //! - The running exe checks the link's one-time token, which the engine view announces in
 //!   its presence on the member's private channel (web/src/proto/engine-live.ts). A new one
 //!   is made after each use and every [`ROTATE`]; a link from any other page has none.
-//! - At most [`PER_MINUTE`] links a minute.
+//! - At most [`PER_MINUTE`] accepted links a minute.
+//! - The pipe's name and access are this Windows user's (their SID), and the --link copy
+//!   only writes to a pipe served by the same exe running as the same user, without letting
+//!   it act as that user.
 //! - If Lioneye isn't running, the link does nothing.
 //!
 //! The prototype only logs what each accepted link asks for; the actions themselves (the
@@ -28,7 +31,7 @@ use tracing::{info, warn};
 
 /// A token lasts at most this long (a new one is announced).
 pub const ROTATE: Duration = Duration::from_secs(10 * 60);
-/// Links handled in any minute; more are ignored.
+/// Links accepted in any minute; more are ignored.
 pub const PER_MINUTE: usize = 5;
 /// The longest link taken.
 const MAX_LEN: usize = 300;
@@ -188,6 +191,15 @@ impl Links {
             return None;
         };
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // An expired token is replaced now, so presence stops offering it.
+        if inner.minted.elapsed() >= ROTATE {
+            self.rotate(&mut inner);
+        }
+        // Checked first: links without the token (any other site's) don't use up the limit.
+        if !same(&link.token, &self.token.borrow()) {
+            warn!("Link refused: wrong or old token ({})", link.describe());
+            return None;
+        }
         let now = Instant::now();
         while inner.recent.front().is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(60)) {
             inner.recent.pop_front();
@@ -197,11 +209,6 @@ impl Links {
             return None;
         }
         inner.recent.push_back(now);
-        let fresh = inner.minted.elapsed() < ROTATE;
-        if !fresh || !same(&link.token, &self.token.borrow()) {
-            warn!("Link refused: wrong or old token ({})", link.describe());
-            return None;
-        }
         self.rotate(&mut inner);
         info!("Link accepted: {} (step 2 does the action)", link.describe());
         Some(link)
@@ -229,7 +236,13 @@ pub use windows::{hand_over, register, serve};
 
 #[cfg(windows)]
 mod windows {
-    use std::{ffi::OsString, os::windows::io::AsRawHandle, path::PathBuf, process::ExitCode, sync::Arc};
+    use std::{
+        ffi::OsString,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        path::PathBuf,
+        process::ExitCode,
+        sync::{Arc, OnceLock},
+    };
 
     use tokio::{
         io::AsyncReadExt,
@@ -237,12 +250,19 @@ mod windows {
     };
     use tracing::{info, warn};
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_SUCCESS},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree},
+        Security::{
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        },
         System::{
             Pipes::GetNamedPipeServerProcessId,
             Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW},
             Threading::{
-                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
             },
         },
     };
@@ -250,17 +270,47 @@ mod windows {
     use super::{Links, ROTATE, parse};
 
     const KEY: &str = r"Software\Classes\lioneye";
+    /// SECURITY_IDENTIFICATION (Win32_Storage_FileSystem): the pipe's server may see who
+    /// connected but can't act as them.
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
-    /// This Windows user's pipe (named pipes are shared by every user on the PC; its default
-    /// security lets only this user write to it).
-    fn pipe_name() -> String {
-        let user: String = std::env::var("USERNAME")
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(40)
-            .collect();
-        format!(r"\\.\pipe\lioneye-links-{user}")
+    /// A process's Windows user, as a SID string ("S-1-5-21-…"); None when unreadable (e.g.
+    /// another user's process).
+    fn process_user(process: HANDLE) -> Option<String> {
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            // u64s: TOKEN_USER holds pointers.
+            let mut buf = vec![0u64; 64];
+            let mut len = 0u32;
+            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut len);
+            CloseHandle(token);
+            if ok == 0 {
+                return None;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut text: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 || text.is_null() {
+                return None;
+            }
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            Some(sid)
+        }
+    }
+
+    /// This exe's Windows user.
+    fn own_user() -> Option<&'static str> {
+        static USER: OnceLock<Option<String>> = OnceLock::new();
+        USER.get_or_init(|| process_user(unsafe { GetCurrentProcess() })).as_deref()
+    }
+
+    /// This Windows user's pipe (named pipes are shared by every user on the PC).
+    fn pipe_name() -> Option<String> {
+        own_user().map(|sid| format!(r"\\.\pipe\lioneye-links-{sid}"))
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -355,13 +405,15 @@ mod windows {
         ExitCode::SUCCESS
     }
 
-    /// Writes the link to the running exe's pipe, after checking the pipe is this exe's.
+    /// Writes the link to the running exe's pipe, after checking the pipe is this exe's,
+    /// running as this user.
     fn send(text: &str) -> Result<(), String> {
         use std::io::Write;
-        let name = pipe_name();
+        let name = pipe_name().ok_or("this Windows user not known")?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut pipe = loop {
-            match std::fs::OpenOptions::new().write(true).open(&name) {
+            // Whoever serves the pipe can't act as this user.
+            match std::fs::OpenOptions::new().write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(&name) {
                 Ok(pipe) => break pipe,
                 // Another link is being read: wait for the next instance.
                 Err(err) if err.raw_os_error() == Some(231) && std::time::Instant::now() < deadline => {
@@ -373,20 +425,25 @@ mod windows {
                 Err(err) => return Err(format!("pipe not opened ({err})")),
             }
         };
-        let server = server_exe(&pipe).ok_or("the pipe's program not found")?;
+        let (server, user) = server_process(&pipe).ok_or("the pipe's program not readable")?;
         let own = std::env::current_exe().map_err(|err| err.to_string())?;
         if !same_path(&server, &own) {
             return Err(format!("the pipe belongs to {}, not this exe", server.display()));
         }
-        pipe.write_all(format!("{text}\n").as_bytes()).map_err(|err| format!("not written ({err})"))
+        if Some(user.as_str()) != own_user() {
+            return Err("the pipe belongs to another Windows user".into());
+        }
+        pipe.write_all(format!("{text}\n").as_bytes()).map_err(|err| format!("not written ({err})"))?;
+        // Waits until the running exe has read it.
+        pipe.sync_all().map_err(|err| format!("not read ({err})"))
     }
 
     fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
         a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
     }
 
-    /// The exe of the program serving a pipe.
-    fn server_exe(pipe: &std::fs::File) -> Option<PathBuf> {
+    /// The exe and Windows user of the program serving a pipe.
+    fn server_process(pipe: &std::fs::File) -> Option<(PathBuf, String)> {
         unsafe {
             let mut pid = 0u32;
             if GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) == 0 || pid == 0 {
@@ -399,18 +456,46 @@ mod windows {
             let mut buf = [0u16; 1024];
             let mut len = buf.len() as u32;
             let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+            let user = process_user(process);
             CloseHandle(process);
-            (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+            if ok == 0 {
+                return None;
+            }
+            Some((PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])), user?))
         }
     }
 
+    /// A pipe instance only this Windows user can open (a protected DACL with only their SID).
     fn instance(first: bool) -> std::io::Result<NamedPipeServer> {
-        ServerOptions::new()
-            .first_pipe_instance(first)
-            .reject_remote_clients(true)
-            .in_buffer_size(1024)
-            .out_buffer_size(0)
-            .create(pipe_name())
+        let (Some(name), Some(sid)) = (pipe_name(), own_user()) else {
+            return Err(std::io::Error::other("this Windows user not known"));
+        };
+        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})").encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let made = ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .in_buffer_size(1024)
+                .out_buffer_size(0)
+                .create_with_security_attributes_raw(name, (&mut attributes as *mut SECURITY_ATTRIBUTES).cast());
+            LocalFree(descriptor.cast());
+            made
+        }
     }
 
     /// The running exe's side: takes links from the pipe until the exe quits.
@@ -428,9 +513,6 @@ mod windows {
         loop {
             tokio::select! {
                 connected = server.connect() => {
-                    if let Err(err) = connected {
-                        warn!("Link pipe: {err}");
-                    }
                     let client = server;
                     server = match instance(false) {
                         Ok(next) => next,
@@ -439,9 +521,20 @@ mod windows {
                             return;
                         }
                     };
-                    if let Some(text) = read_link(client).await {
-                        links.handle(&text);
+                    // 232 (no data): the client already wrote and left; its link is still there.
+                    if let Err(err) = connected
+                        && err.raw_os_error() != Some(232)
+                    {
+                        warn!("Link pipe: {err}");
+                        continue;
                     }
+                    // Each read on its own: a slow client doesn't hold up the next.
+                    let links = links.clone();
+                    tokio::spawn(async move {
+                        if let Some(text) = read_link(client).await {
+                            links.handle(&text);
+                        }
+                    });
                 }
                 _ = expire.tick() => links.expire(),
             }
@@ -468,6 +561,16 @@ mod windows {
         tokio::time::timeout(std::time::Duration::from_secs(2), read).await.ok()??;
         let text = String::from_utf8(buf).ok()?;
         Some(text.lines().next().unwrap_or_default().to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn pipe_is_this_users() {
+            let sid = super::own_user().expect("own SID");
+            assert!(sid.starts_with("S-1-"), "{sid}");
+            assert_eq!(super::pipe_name().unwrap(), format!(r"\\.\pipe\lioneye-links-{sid}"));
+        }
     }
 }
 
@@ -539,6 +642,10 @@ mod tests {
     #[test]
     fn rate_limited() {
         let links = Links::new();
+        // Links without the token (another site's) don't use up the limit.
+        for _ in 0..PER_MINUTE * 2 {
+            assert!(links.handle(&format!("lioneye://open-file?token={T}")).is_none());
+        }
         for _ in 0..PER_MINUTE {
             let token = links.token.borrow().clone();
             assert!(links.handle(&format!("lioneye://open-file?token={token}")).is_some());
