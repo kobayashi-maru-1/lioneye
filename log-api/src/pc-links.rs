@@ -31,6 +31,8 @@ use tracing::{info, warn};
 
 /// A token lasts at most this long (a new one is announced).
 pub const ROTATE: Duration = Duration::from_secs(10 * 60);
+/// A token replaced by time (not used) still works this long, once.
+pub const GRACE: Duration = Duration::from_secs(60);
 /// Links accepted in any minute; more are ignored.
 pub const PER_MINUTE: usize = 5;
 /// The longest link taken.
@@ -157,8 +159,13 @@ pub struct Links {
 }
 
 struct Inner {
-    minted: Instant,
-    /// When each recent link was handled, oldest first.
+    /// When the current token is renewed.
+    expires: Instant,
+    /// The token a timed renewal replaced, unused, and when: a page may have opened a link
+    /// with it just before the new one reached presence. Good for one use until the time
+    /// given ([`GRACE`]).
+    previous: Option<(String, Instant)>,
+    /// When each recent link was accepted, oldest first.
     recent: VecDeque<Instant>,
 }
 
@@ -166,21 +173,23 @@ impl Links {
     pub fn new() -> Self {
         Self {
             token: watch::channel(mint()).0,
-            inner: Mutex::new(Inner { minted: Instant::now(), recent: VecDeque::new() }),
+            inner: Mutex::new(Inner { expires: Instant::now() + ROTATE, previous: None, recent: VecDeque::new() }),
         }
     }
 
-    /// A new token, announced to the engine view.
-    fn rotate(&self, inner: &mut Inner) {
-        self.token.send_replace(mint());
-        inner.minted = Instant::now();
+    /// A new token, announced to the engine view. `used`: the old one was spent, so it's
+    /// gone; else (a timed renewal) it stays good for [`GRACE`].
+    fn rotate(&self, inner: &mut Inner, used: bool) {
+        let old = self.token.send_replace(mint());
+        inner.expires = Instant::now() + ROTATE;
+        inner.previous = (!used).then(|| (old, Instant::now() + GRACE));
     }
 
     /// Makes a new token once the current one is [`ROTATE`] old.
     pub fn expire(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.minted.elapsed() >= ROTATE {
-            self.rotate(&mut inner);
+        if Instant::now() >= inner.expires {
+            self.rotate(&mut inner, false);
         }
     }
 
@@ -191,12 +200,16 @@ impl Links {
             return None;
         };
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        // An expired token is replaced now, so presence stops offering it.
-        if inner.minted.elapsed() >= ROTATE {
-            self.rotate(&mut inner);
+        if Instant::now() >= inner.expires {
+            self.rotate(&mut inner, false);
         }
         // Checked first: links without the token (any other site's) don't use up the limit.
-        if !same(&link.token, &self.token.borrow()) {
+        let current = same(&link.token, &self.token.borrow());
+        let previous = inner
+            .previous
+            .as_ref()
+            .is_some_and(|(token, until)| Instant::now() < *until && same(&link.token, token));
+        if !current && !previous {
             warn!("Link refused: wrong or old token ({})", link.describe());
             return None;
         }
@@ -209,7 +222,7 @@ impl Links {
             return None;
         }
         inner.recent.push_back(now);
-        self.rotate(&mut inner);
+        self.rotate(&mut inner, true);
         info!("Link accepted: {} (step 2 does the action)", link.describe());
         Some(link)
     }
@@ -267,7 +280,9 @@ mod windows {
         },
     };
 
-    use super::{Links, ROTATE, parse};
+    use std::time::Duration;
+
+    use super::{Links, parse};
 
     const KEY: &str = r"Software\Classes\lioneye";
     /// SECURITY_IDENTIFICATION (Win32_Storage_FileSystem): the pipe's server may see who
@@ -509,7 +524,7 @@ mod windows {
             }
         };
         info!("lioneye:// links: taken by this exe");
-        let mut expire = tokio::time::interval(ROTATE / 10);
+        let mut expire = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
                 connected = server.connect() => {
@@ -637,6 +652,30 @@ mod tests {
         assert_ne!(*links.token.borrow(), token);
         assert!(links.handle(&link).is_none());
         assert!(links.handle(&format!("lioneye://open-file?token={T}")).is_none());
+    }
+
+    #[test]
+    fn renewed_token_good_once() {
+        let links = Links::new();
+        let old = links.token.borrow().clone();
+        links.inner.lock().unwrap().expires = Instant::now();
+        links.expire();
+        let new = links.token.borrow().clone();
+        assert_ne!(new, old);
+        // The replaced token works once, then neither it nor the spent current one does.
+        assert!(links.handle(&format!("lioneye://open-file?token={old}")).is_some());
+        assert!(links.handle(&format!("lioneye://open-file?token={old}")).is_none());
+        assert!(links.handle(&format!("lioneye://open-file?token={new}")).is_none());
+        // An expired token met by a link: replaced there, and still good for that link.
+        let token = links.token.borrow().clone();
+        links.inner.lock().unwrap().expires = Instant::now();
+        assert!(links.handle(&format!("lioneye://open-file?token={token}")).is_some());
+        // Past the grace, refused.
+        let token = links.token.borrow().clone();
+        links.inner.lock().unwrap().expires = Instant::now();
+        links.expire();
+        links.inner.lock().unwrap().previous.as_mut().unwrap().1 = Instant::now();
+        assert!(links.handle(&format!("lioneye://open-file?token={token}")).is_none());
     }
 
     #[test]
