@@ -16,7 +16,8 @@
 //   the next call starts a fresh one.
 // - WebAssembly memory never shrinks. Past HEAP_SOFT the runtime is replaced when the next
 //   call is for a different build (switching loadouts of one build keeps it); past HEAP_HARD
-//   it is replaced after the call regardless.
+//   it is replaced after the call regardless. So after each answer, Lua collects its garbage
+//   once past LUA_COLLECT, before the heap grows to hold it.
 
 export type Call = { id: number; fn: string; args: unknown[] };
 export type Info = {
@@ -60,6 +61,11 @@ const ARGS_FILE = "/tmp/lioneye-call.json";
 const MB = 1048576;
 const HEAP_SOFT = 768 * MB;
 const HEAP_HARD = 1536 * MB;
+// Lua's collector runs late: a calculation leaves about 200 MB live, but Lua lets garbage
+// grow to 1 GB and more before collecting, and the WebAssembly heap keeps that peak. A full
+// collect past this after a call keeps the heap near 550 MB on a pick-by-pick walk (it was
+// 1.7 GB) at no measurable cost (2026-12-01, frostbearer-necro-srs, 112 picks).
+const LUA_COLLECT = 400 * MB;
 const JEWEL = /^(Data\/TimelessJewelData\/[A-Za-z0-9]+\.zip)(\.part\d+)?$/;
 const MAX_PARTS = 64;
 
@@ -292,10 +298,17 @@ async function handle(call: Call): Promise<void> {
 		const error = err instanceof Failure ? err.message : `PoB stopped. Retry. (${String(err)})`;
 		reply = { id: call.id, ok: false, error, ms: Math.round(performance.now() - started), info: info() };
 	}
+	scope.postMessage(reply);
+	// After answering, so the caller doesn't wait for it; the next call queues behind it.
+	try {
+		if (lua && lua.memory() > LUA_COLLECT) lua.dostring("collectgarbage('collect')");
+	} catch {
+		// A trap: the runtime can't be trusted.
+		dropRuntime();
+	}
 	const heap = lua ? lua.runtime.HEAPU8.length : 0;
 	if (heap > HEAP_HARD) dropRuntime();
 	else overSoft = heap > HEAP_SOFT;
-	scope.postMessage(reply);
 }
 
 /** Calls nobody waits for any more ("cancel", sent past the queue): skipped if not started. */
