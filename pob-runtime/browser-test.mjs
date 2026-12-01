@@ -24,13 +24,9 @@ for (const [name, type, extra] of [
 	page.on("pageerror", (err) => console.log(`  [${name} page error] ${err.message}`));
 	const started = Date.now();
 	await page.goto(`${base}/pob-test.html?auto${extra}`);
-	try {
-		await page.waitForSelector("body[data-done]", { timeout: 20 * 60 * 1000 });
-	} catch {
-		// Still print what finished: the checks below fail the run.
-		console.log(`FAIL ${name}: no result in 20 minutes`);
-		failed++;
-	}
+	// 15 minutes, so both browsers report inside the workflow step's 30. On a timeout, still
+	// print what finished: the "run didn't finish" check below fails it.
+	await page.waitForSelector("body[data-done]", { timeout: 15 * 60 * 1000 }).catch(() => {});
 	const results = await page.evaluate(() => window.pobResults);
 	const status = await page.textContent("#status");
 	const samples = await page.evaluate(async () => (await (await fetch("/pob/samples/index.json")).json()).length);

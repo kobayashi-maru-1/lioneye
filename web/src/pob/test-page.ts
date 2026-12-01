@@ -273,7 +273,13 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 
 	// One calculation; undefined when it failed or PoB calculated something else (counted
 	// as missing: that's a pick counted already, or none).
-	const one = async (loadout: string | null, pick: Pick | undefined, label: string): Promise<Stats | undefined> => {
+	// `at`: for a part, minion or minion skill, its position too, as labels can repeat.
+	const one = async (
+		loadout: string | null,
+		pick: Pick | undefined,
+		label: string,
+		at?: (s: SkillState) => boolean,
+	): Promise<Stats | undefined> => {
 		status.textContent = `Calculating pick ${times.length + 1}`;
 		let answer: Answer;
 		let ms: number;
@@ -282,12 +288,18 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 			[answer, ms] = await timed(() => engine.stats(xml, loadout, pick));
 			data = JSON.parse(answer.json) as Stats;
 		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
 			failed++;
-			firstError ??= `${label}: ${err instanceof Error ? err.message : String(err)}`;
+			firstError ??= `${label}: ${message}`;
+			// The engine replaced the worker (engine.ts): the new one counts from 0 again.
+			if (message.startsWith("PoB stopped")) {
+				fresh++;
+				lastFresh = 0;
+			}
 			return undefined;
 		}
 		note(answer);
-		if (pick && !applied(pick, data.skill ?? {})) {
+		if (pick && (!applied(pick, data.skill ?? {}) || (at && !at(data.skill ?? {})))) {
 			missing++;
 			return undefined;
 		}
@@ -299,12 +311,17 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 	// placeholders ("<No spectres in build>"), not choices.
 	const variants = async (loadout: string | null, pick: Pick, data: Stats, label: string) => {
 		const s = data.skill ?? {};
+		// [label, 1-based position] of each entry but the selected one.
 		const others = (list: string[] | undefined, selected: number | null | undefined) =>
-			(list ?? []).filter((entry, i) => i + 1 !== selected && !entry.startsWith("<"));
-		for (const part of others(s.parts, s.part)) await one(loadout, { ...pick, part }, `${label}, ${part}`);
-		for (const minion of others(s.minions, s.minion)) await one(loadout, { ...pick, minion }, `${label}, ${minion}`);
-		for (const minionSkill of others(s.minionSkills, s.minionSkill))
-			await one(loadout, { ...pick, minionSkill }, `${label}, ${minionSkill}`);
+			(list ?? [])
+				.map((entry, i) => [entry, i + 1] as const)
+				.filter(([entry, n]) => n !== selected && !entry.startsWith("<"));
+		for (const [part, n] of others(s.parts, s.part))
+			await one(loadout, { ...pick, part }, `${label}, ${part}`, (a) => a.part === n);
+		for (const [minion, n] of others(s.minions, s.minion))
+			await one(loadout, { ...pick, minion }, `${label}, ${minion}`, (a) => a.minion === n);
+		for (const [minionSkill, n] of others(s.minionSkills, s.minionSkill))
+			await one(loadout, { ...pick, minionSkill }, `${label}, ${minionSkill}`, (a) => a.minionSkill === n);
 	};
 
 	// PoB's own pick on the saved loadout first: it lists the loadouts.
@@ -353,6 +370,7 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 		}
 	}
 
+	if (times.length === 0) return { build, ok: false, error: firstError ?? "No picks calculated" };
 	const total = times.reduce((sum, t) => sum + t.ms, 0);
 	const slowest = times.reduce((a, b) => (b.ms > a.ms ? b : a));
 	return {
