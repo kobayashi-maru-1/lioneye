@@ -9,8 +9,9 @@
 //! account and character you picked in Settings, when you ask or level up, with Lioneye's
 //! own User-Agent, and never faster than [`RULES`] allows: half of GGG's per-IP limit for
 //! these pages (measured 2026-11-29; desktop PoB on this PC shares it). A 429 waits out
-//! its Retry-After. Anything that isn't JSON (a challenge or error page) is read as "not
-//! reached", never worked around.
+//! its Retry-After. GGG's own refusals (403 and its "Permission Denied" page for an unknown
+//! account, 404 for a character not on it) are read as such; any other page that isn't
+//! JSON (a challenge or error page) is read as "not reached", never worked around.
 
 use std::{
     collections::VecDeque,
@@ -117,14 +118,39 @@ fn user_agent() -> String {
     )
 }
 
-/// One page: (HTTP status, Retry-After seconds, body). Counted by the limiter. Blocking.
-fn get(url: &str) -> Result<(u16, Option<u64>, Vec<u8>), String> {
+/// One answer from pathofexile.com.
+struct Answer {
+    status: u16,
+    /// Retry-After, in seconds.
+    retry: Option<u64>,
+    /// GGG's own servers answered: their pages carry `X-Rate-Limit-Policy`, a Cloudflare
+    /// challenge or error page doesn't.
+    ggg: bool,
+    body: Vec<u8>,
+}
+
+/// curl's `--write-out` after the body: status, Retry-After and the rate-limit policy.
+const WRITE_OUT: &str = "\n%{http_code}|%header{retry-after}|%header{x-rate-limit-policy}";
+
+/// curl's output (the body, then [`WRITE_OUT`]) as an [`Answer`].
+fn split_output(out: &[u8]) -> Answer {
+    let split = out.iter().rposition(|&b| b == b'\n').unwrap_or(0);
+    let tail = String::from_utf8_lossy(&out[split..]);
+    let mut parts = tail.trim().split('|');
+    let status = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let retry = parts.next().and_then(|s| s.trim().parse().ok());
+    let ggg = parts.next().is_some_and(|s| !s.trim().is_empty());
+    Answer { status, retry, ggg, body: out[..split].to_vec() }
+}
+
+/// One page. Counted by the limiter. Blocking.
+fn get(url: &str) -> Result<Answer, String> {
     sent();
     let mut curl = Command::new("curl.exe");
     curl.args(["--silent", "--show-error", "--compressed", "--max-time", "30"])
         .args(["--user-agent", &user_agent()])
         .args(["--max-filesize", &MAX_ANSWER.to_string()])
-        .args(["--write-out", "\n%{http_code} %header{retry-after}"])
+        .args(["--write-out", WRITE_OUT])
         .arg(url);
     #[cfg(windows)]
     {
@@ -140,24 +166,26 @@ fn get(url: &str) -> Result<(u16, Option<u64>, Vec<u8>), String> {
         warn!("Reading {url} failed: curl exit {:?}", out.status.code());
         return Err(NOT_REACHED.into());
     }
-    let body = out.stdout;
-    let split = body.iter().rposition(|&b| b == b'\n').unwrap_or(0);
-    let tail = String::from_utf8_lossy(&body[split..]);
-    let mut parts = tail.split_whitespace();
-    let status = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let retry = parts.next().and_then(|s| s.parse().ok());
-    Ok((status, retry, body[..split].to_vec()))
+    Ok(split_output(&out.stdout))
 }
 
 /// A page's JSON, or the guide's message for why there's none. `missing`: what a 404 means
 /// for this page (the account for the list, the character for its items and tree).
 fn page(url: &str, missing: &str) -> Result<serde_json::Value, String> {
-    let (status, retry, body) = get(url)?;
-    let json = serde_json::from_slice::<serde_json::Value>(&body).ok();
-    match status {
+    let answer = get(url)?;
+    if answer.status == 429 {
+        block_for(answer.retry.unwrap_or(120));
+    }
+    read(url, &answer, missing)
+}
+
+/// What an answer means ([`page`] without the request). Recorded answers in
+/// tests/ggg-answers/ (2026-12-01).
+fn read(url: &str, answer: &Answer, missing: &str) -> Result<serde_json::Value, String> {
+    let json = serde_json::from_slice::<serde_json::Value>(&answer.body).ok();
+    match answer.status {
         200 => match json {
-            // `false` is how these pages refuse a character (its tab hidden, or the account
-            // name's capitals not as GGG has them), as PoB reads it.
+            // `false` is how these pages refuse a character, as PoB reads it.
             Some(serde_json::Value::Bool(false)) => Err(PRIVATE.into()),
             Some(value) => Ok(value),
             None => {
@@ -165,19 +193,27 @@ fn page(url: &str, missing: &str) -> Result<serde_json::Value, String> {
                 Err(NOT_REACHED.into())
             }
         },
-        // A challenge or error page (HTML) isn't the account's privacy.
-        401 | 403 if json.is_some() || body.is_empty() => Err(PRIVATE.into()),
+        // GGG answers an unknown account's list with 403 and its "Permission Denied" page
+        // (recorded; a private one is taken to be the same), so a list 404 (WRONG_ACCOUNT)
+        // isn't expected. Any other HTML page (a Cloudflare challenge, which has no GGG
+        // rate-limit policy, or a block from GGG) isn't the account's privacy.
+        401 | 403 if json.is_some() || answer.body.is_empty() || permission_denied(answer) => Err(PRIVATE.into()),
+        // GGG's "Resource Not Found" page (HTML) for a character not on the account.
         404 => Err(missing.into()),
         429 => {
-            let wait = retry.unwrap_or(120);
-            block_for(wait);
+            let wait = answer.retry.unwrap_or(120);
             Err(format!("pathofexile.com limit reached. Retry in {}", minutes(Duration::from_secs(wait))))
         }
-        _ => {
+        status => {
             warn!("pathofexile.com answered {status} for {url}");
             Err(NOT_REACHED.into())
         }
     }
+}
+
+/// GGG's own "Permission Denied" page (its title is only "Path of Exile").
+fn permission_denied(answer: &Answer) -> bool {
+    answer.ggg && String::from_utf8_lossy(&answer.body).contains(">Permission Denied</h1>")
 }
 
 /// A character as PoB's import takes it.
@@ -202,7 +238,8 @@ fn find_entry(list: &serde_json::Value, name: &str) -> Option<serde_json::Value>
 }
 
 /// The account name as GGG spells it, from its profile page's links (as PoB's import does:
-/// get-characters ignores capitals, get-items and get-passive-skills don't). Read once per
+/// get-characters ignores capitals; get-items no longer refuses other capitals (checked
+/// 2026-12-01), get-passive-skills wasn't checked, so this stays). Read once per
 /// account while the app runs; the name as given when the page doesn't say. Blocking.
 fn exact_account(account: &str) -> String {
     static KNOWN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -212,8 +249,8 @@ fn exact_account(account: &str) -> String {
         return exact;
     }
     let url = format!("https://www.pathofexile.com/account/view-profile/{}", account.replace('#', "%23"));
-    let found = get(&url).ok().filter(|(status, _, _)| *status == 200).and_then(|(_, _, body)| {
-        let page = String::from_utf8_lossy(&body);
+    let found = get(&url).ok().filter(|answer| answer.status == 200).and_then(|answer| {
+        let page = String::from_utf8_lossy(&answer.body);
         let start = page.find("/view-profile/")? + "/view-profile/".len();
         let rest = &page[start..];
         let link = &rest[..rest.find("/characters")?];
@@ -357,6 +394,103 @@ mod tests {
         }
         let err = room(1, 0).unwrap_err();
         assert!(err.starts_with("pathofexile.com limit reached"), "{err}");
+    }
+
+    /// A recorded answer from tests/ggg-answers/: status line, headers, a blank line, body.
+    fn recorded(http: &str) -> Answer {
+        let http = http.replace("\r\n", "\n");
+        let (head, body) = http.split_once("\n\n").unwrap();
+        let status = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+        let header = |name: &str| {
+            head.lines().skip(1).find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.trim().eq_ignore_ascii_case(name).then(|| value.trim().to_string())
+            })
+        };
+        Answer {
+            status,
+            retry: header("retry-after").and_then(|v| v.parse().ok()),
+            ggg: header("x-rate-limit-policy").is_some(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn answer(status: u16, retry: Option<u64>, ggg: bool, body: &str) -> Answer {
+        Answer { status, retry, ggg, body: body.as_bytes().to_vec() }
+    }
+
+    const LIST: &str = "https://www.pathofexile.com/character-window/get-characters";
+    const ITEMS: &str = "https://www.pathofexile.com/character-window/get-items";
+
+    /// Answers recorded from pathofexile.com on 2026-12-01 with Lioneye's User-Agent (one
+    /// request each; the account name in them replaced).
+    #[test]
+    fn recorded_refusals() {
+        // An account that doesn't exist: 403 and GGG's "Permission Denied" page.
+        let wrong_account = recorded(include_str!("../tests/ggg-answers/wrong-account.http"));
+        assert_eq!(wrong_account.status, 403);
+        assert!(wrong_account.ggg);
+        assert_eq!(read(LIST, &wrong_account, WRONG_ACCOUNT).unwrap_err(), PRIVATE);
+        // A character not on the account: 404 and GGG's "Resource Not Found" page.
+        for http in [
+            include_str!("../tests/ggg-answers/wrong-character-items.http"),
+            include_str!("../tests/ggg-answers/wrong-character-passives.http"),
+        ] {
+            let wrong_character = recorded(http);
+            assert_eq!(wrong_character.status, 404);
+            assert_eq!(read(ITEMS, &wrong_character, NOT_LISTED).unwrap_err(), NOT_LISTED);
+        }
+    }
+
+    /// Answers that can't be recorded without provoking them: constructed, not recorded.
+    #[test]
+    fn other_answers() {
+        // Character data.
+        let list = read(LIST, &answer(200, None, true, r#"[{"name":"A","level":2}]"#), WRONG_ACCOUNT).unwrap();
+        assert_eq!(list[0]["name"], "A");
+        // `false`: a character refused.
+        assert_eq!(read(ITEMS, &answer(200, None, true, "false"), NOT_LISTED).unwrap_err(), PRIVATE);
+        // A Cloudflare challenge: 403, HTML, no GGG rate-limit policy.
+        let challenge = answer(403, None, false, "<!DOCTYPE html><html><title>Just a moment...</title></html>");
+        assert_eq!(read(LIST, &challenge, WRONG_ACCOUNT).unwrap_err(), NOT_REACHED);
+        // A block from GGG's own servers (its rate-limit policy, another page): not privacy.
+        let blocked = answer(403, None, true, "<html><h1 class=\"topBar\">Access Blocked</h1></html>");
+        assert_eq!(read(LIST, &blocked, WRONG_ACCOUNT).unwrap_err(), NOT_REACHED);
+        // The recorded page without GGG's policy header (not from GGG): not privacy either.
+        let mut copied = recorded(include_str!("../tests/ggg-answers/wrong-account.http"));
+        copied.ggg = false;
+        assert_eq!(read(LIST, &copied, WRONG_ACCOUNT).unwrap_err(), NOT_REACHED);
+        // A 403 with a JSON error, from anywhere: the account's privacy.
+        let json_403 = answer(403, None, false, r#"{"error":{"code":6,"message":"Forbidden"}}"#);
+        assert_eq!(read(LIST, &json_403, WRONG_ACCOUNT).unwrap_err(), PRIVATE);
+        // A maintenance or error page with 200, and a server error.
+        let html_200 = answer(200, None, true, "<html><body>Down for maintenance</body></html>");
+        assert_eq!(read(ITEMS, &html_200, NOT_LISTED).unwrap_err(), NOT_REACHED);
+        assert_eq!(read(ITEMS, &answer(503, None, false, "<html></html>"), NOT_LISTED).unwrap_err(), NOT_REACHED);
+        assert_eq!(read(ITEMS, &answer(200, None, true, ""), NOT_LISTED).unwrap_err(), NOT_REACHED);
+        // 429: its Retry-After, else 2 minutes.
+        let limited = r#"{"error":{"code":3,"message":"Rate limit exceeded"}}"#;
+        assert_eq!(
+            read(LIST, &answer(429, Some(300), true, limited), WRONG_ACCOUNT).unwrap_err(),
+            "pathofexile.com limit reached. Retry in 5 minutes"
+        );
+        assert_eq!(
+            read(LIST, &answer(429, None, true, limited), WRONG_ACCOUNT).unwrap_err(),
+            "pathofexile.com limit reached. Retry in 2 minutes"
+        );
+    }
+
+    #[test]
+    fn reads_curls_output() {
+        let out = split_output(b"[{\"name\":\"A\"}]\n\n200|30|backend-character-request-limit");
+        assert_eq!((out.status, out.retry, out.ggg), (200, Some(30), true));
+        assert_eq!(out.body, b"[{\"name\":\"A\"}]\n");
+        // No Retry-After and no policy: the fields are empty, not shifted.
+        let out = split_output(b"<html>\nchallenge\n</html>\n403||");
+        assert_eq!((out.status, out.retry, out.ggg), (403, None, false));
+        assert_eq!(out.body, b"<html>\nchallenge\n</html>");
+        let out = split_output(b"\n429|60|");
+        assert_eq!((out.status, out.retry, out.ggg), (429, Some(60), false));
     }
 
     /// Your character, from pathofexile.com:

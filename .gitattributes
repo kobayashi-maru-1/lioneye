@@ -5,3 +5,6 @@
 
 # Build lab notebook: append-only JSON lines; concurrent appends merge by keeping both sides.
 build-lab/notebook/*.jsonl merge=union text eol=lf
+
+# Recorded pathofexile.com answers (log-api tests): kept byte for byte.
+log-api/tests/ggg-answers/*.http -text
