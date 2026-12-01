@@ -17,7 +17,7 @@
 // - WebAssembly memory never shrinks. Past HEAP_SOFT the runtime is replaced when the next
 //   call is for a different build (switching loadouts of one build keeps it); past HEAP_HARD
 //   it is replaced after the call regardless. So after each answer, Lua collects its garbage
-//   once past LUA_COLLECT, before the heap grows to hold it.
+//   whenever its memory is past LUA_COLLECT, before the heap grows to hold it.
 
 export type Call = { id: number; fn: string; args: unknown[] };
 export type Info = {
@@ -100,6 +100,8 @@ let overSoft = false;
 let restarts = 0;
 let fresh = 0;
 let startMs = 0;
+/** Lua memory right after the last collect (bytes), for the next collect's threshold. */
+let liveAfterCollect = 0;
 
 async function fetchOk(url: string, init?: RequestInit): Promise<Response> {
 	let response: Response;
@@ -140,6 +142,7 @@ function write(runtime: Runtime, path: string, data: Uint8Array): void {
 function startPob(state: Lua): void {
 	stale = true;
 	lastXml = undefined;
+	liveAfterCollect = 0;
 	if (state.init() !== 0) throw new Failure(`PoB not started. Reload. (${state.result()})`);
 	for (const name of absent) state.dostring(`host_absent[${JSON.stringify(name)}] = true`);
 	if (state.dofile(`${POB}/pob-host.lua`) !== 0) throw new Failure(`PoB not started. Reload. (${state.result()})`);
@@ -266,6 +269,8 @@ async function run(fn: string, args: unknown[]): Promise<string> {
 			restart(state);
 			continue;
 		}
+		// Another build: what the last collect left was the old one's.
+		if (args[0] !== lastXml) liveAfterCollect = 0;
 		lastXml = args[0];
 		if (status !== 0) throw new Failure(state.result());
 		return state.result();
@@ -299,9 +304,14 @@ async function handle(call: Call): Promise<void> {
 		reply = { id: call.id, ok: false, error, ms: Math.round(performance.now() - started), info: info() };
 	}
 	scope.postMessage(reply);
-	// After answering, so the caller doesn't wait for it; the next call queues behind it.
+	// After answering, so the caller doesn't wait for it; the next call queues behind it. Not
+	// for a runtime about to be restarted or dropped, and past twice what the last collect
+	// left, so a build that needs more than LUA_COLLECT live doesn't collect every call.
 	try {
-		if (lua && lua.memory() > LUA_COLLECT) lua.dostring("collectgarbage('collect')");
+		if (lua && !stale && lua.runtime.HEAPU8.length <= HEAP_HARD && lua.memory() > Math.max(LUA_COLLECT, 2 * liveAfterCollect)) {
+			lua.dostring("collectgarbage('collect')");
+			liveAfterCollect = lua.memory();
+		}
 	} catch {
 		// A trap: the runtime can't be trusted.
 		dropRuntime();
