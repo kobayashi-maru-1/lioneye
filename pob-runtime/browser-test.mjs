@@ -1,5 +1,6 @@
 // Step 1 browser test: opens /pob-test.html?auto in Chromium and Firefox (Playwright,
 // headless), waits for every League page build to be calculated, and prints the timings.
+// In Chromium it then times every loadout and skill pick of the largest build (&picks).
 // Usage: node browser-test.mjs <base-url>   (run where the playwright package is installed)
 // Fails when a build isn't calculated in a browser or a run doesn't finish.
 
@@ -9,9 +10,11 @@ const base = process.argv[2] ?? "http://localhost:4173";
 const num = (n) => (n === undefined || n === null ? "-" : Math.round(n).toLocaleString("en-US"));
 let failed = 0;
 
-for (const [name, type] of [
-	["Chromium", chromium],
-	["Firefox", firefox],
+// Chromium also times every loadout and skill pick of the largest build (&picks): the plan's
+// timing targets bind Chromium-family browsers; Firefox only has to work.
+for (const [name, type, extra] of [
+	["Chromium", chromium, "&picks"],
+	["Firefox", firefox, ""],
 ]) {
 	const browser = await type.launch();
 	const page = await browser.newPage();
@@ -20,8 +23,14 @@ for (const [name, type] of [
 	});
 	page.on("pageerror", (err) => console.log(`  [${name} page error] ${err.message}`));
 	const started = Date.now();
-	await page.goto(`${base}/pob-test.html?auto`);
-	await page.waitForSelector("body[data-done]", { timeout: 15 * 60 * 1000 });
+	await page.goto(`${base}/pob-test.html?auto${extra}`);
+	try {
+		await page.waitForSelector("body[data-done]", { timeout: 20 * 60 * 1000 });
+	} catch {
+		// Still print what finished: the checks below fail the run.
+		console.log(`FAIL ${name}: no result in 20 minutes`);
+		failed++;
+	}
 	const results = await page.evaluate(() => window.pobResults);
 	const status = await page.textContent("#status");
 	const samples = await page.evaluate(async () => (await (await fetch("/pob/samples/index.json")).json()).length);
@@ -46,6 +55,26 @@ for (const [name, type] of [
 			`PASS ${name} ${row.build}: first ${num(row.firstMs)} ms, again ${num(row.againMs)} ms${loadouts}; ` +
 				`${num(row.dps)} DPS, ${num(row.ehp)} EHP; memory ${num(row.heapMb)} MB (Lua ${num(row.luaMb)} MB); ` +
 				`restarts ${row.restarts}, fresh runtimes ${row.fresh}`,
+		);
+	}
+	if (extra && results.picks.length !== 1) {
+		console.log(`FAIL ${name} every pick: didn't run`);
+		failed++;
+	}
+	for (const pick of results.picks) {
+		if (!pick.ok || pick.failed > 0) {
+			console.log(`FAIL ${name} every pick of ${pick.build}: ${pick.error ?? `${pick.failed} calls failed`}`);
+			failed++;
+			continue;
+		}
+		// Reported against the plan's targets (about 2 minutes and 2 MB), not failed on:
+		// CI's machines are slower than members' PCs.
+		console.log(
+			`PICKS ${name} ${pick.build}: ${pick.picks} picks over ${pick.loadouts} loadouts in ` +
+				`${num(pick.totalMs / 1000)} s (avg ${num(pick.avgMs)} ms, slowest ${num(pick.maxMs)} ms: ${pick.slowest}); ` +
+				`stored ${(pick.storedBytes / 1024 / 1024).toFixed(1)} MB (largest ${num(pick.largestBytes / 1024)} KB); ` +
+				`${pick.missing} missing (not found, or PoB calculated another pick); ` +
+				`memory ${num(pick.heapMb)} MB, fresh runtimes ${pick.fresh}`,
 		);
 	}
 }

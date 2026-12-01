@@ -326,11 +326,20 @@ local function setUndoable(tbl, key, value)
 	build.buildFlag = true
 end
 
+-- Records a value for undoPicks without changing it: for values PoB's calculation writes
+-- itself (CalcActiveSkill clamps skillMinionSkill to the minion's skill count), which
+-- setUndoable never sees.
+local function remember(tbl, key)
+	undo[#undo + 1] = { tbl, key, tbl[key] }
+end
+
 local function undoPicks()
 	for i = #undo, 1, -1 do
 		local entry = undo[i]
-		entry[1][entry[2]] = entry[3]
-		build.buildFlag = true
+		if entry[1][entry[2]] ~= entry[3] then
+			entry[1][entry[2]] = entry[3]
+			build.buildFlag = true
+		end
 	end
 	undo = {}
 end
@@ -423,6 +432,11 @@ local function applyPick(pick)
 
 	local effect = active.activeEffect
 	local source = effect.srcInstance
+	-- A different part or minion makes the next calculation rewrite these (a minion with
+	-- fewer skills clamps skillMinionSkill), so put back the saved ones afterwards.
+	for _, key in ipairs({ "skillPart", "skillMinion", "skillMinionItemSet", "skillMinionSkill" }) do
+		remember(source, key)
+	end
 	if pick.part and effect.grantedEffect.parts then
 		for index, part in ipairs(effect.grantedEffect.parts) do
 			if part.name == pick.part then

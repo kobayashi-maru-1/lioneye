@@ -66,6 +66,7 @@
 		<div class="bar">
 			<button id="calc">Calculate</button>
 			<button id="all">Run all</button>
+			<button id="picks-run">Time picks</button>
 			<span id="status"></span>
 			<span id="cold"></span>
 		</div>
@@ -87,6 +88,28 @@
 					</tr>
 				</thead>
 				<tbody id="rows"></tbody>
+			</table>
+		</div>
+		<h2>Every pick</h2>
+		<div class="scroll">
+			<table>
+				<thead>
+					<tr>
+						<th>Build</th>
+						<th>Loadouts</th>
+						<th>Picks</th>
+						<th>Total</th>
+						<th>Average</th>
+						<th>Slowest</th>
+						<th>Stored</th>
+						<th>Largest</th>
+						<th>Missing</th>
+						<th>Failed</th>
+						<th>Memory</th>
+						<th>Fresh</th>
+					</tr>
+				</thead>
+				<tbody id="picks"></tbody>
 			</table>
 		</div>
 		<p class="muted" id="agent"></p>

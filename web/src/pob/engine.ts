@@ -7,6 +7,21 @@ import type { Call, Info, Reply } from "./worker";
 
 export type Answer = { json: string; ms: number; info: Info };
 
+/**
+ * A main skill pick, as the exe's Pick (log-api/src/pob.rs): the active skill's granted
+ * effect id; group label and 1-based group and skill positions break ties; part, minion
+ * and minion skill by their labels in PoB's controls.
+ */
+export type Pick = {
+	id: string;
+	label?: string | null;
+	group?: number | null;
+	skill?: number | null;
+	part?: string | null;
+	minion?: string | null;
+	minionSkill?: string | null;
+};
+
 const IDLE_MS = 10 * 60 * 1000;
 // Longest one call may take: a cold start in Firefox plus a Glorious Vanity download.
 const CALL_MS = 3 * 60 * 1000;
@@ -30,9 +45,22 @@ export class PobEngine {
 		return this.call("warm", []);
 	}
 
-	/** The bridge's stats for a build (host_stats): the default loadout and skill without a loadout. */
-	stats(xml: string, loadout?: string | null): Promise<Answer> {
-		return this.call("host_stats", [xml, loadout ?? null, null, null, null, null, null, null, null]);
+	/**
+	 * The bridge's stats for a build (host_stats): the default loadout without a loadout,
+	 * PoB's own main skill without a pick.
+	 */
+	stats(xml: string, loadout?: string | null, pick?: Pick): Promise<Answer> {
+		return this.call("host_stats", [
+			xml,
+			loadout ?? null,
+			pick?.id ?? null,
+			pick?.label ?? null,
+			pick?.group ?? null,
+			pick?.skill ?? null,
+			pick?.part ?? null,
+			pick?.minion ?? null,
+			pick?.minionSkill ?? null,
+		]);
 	}
 
 	/** The bridge's Compare answer for a build (host_compare). */
