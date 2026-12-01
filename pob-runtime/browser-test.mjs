@@ -3,12 +3,95 @@
 // In Chromium it then times every loadout and skill pick of the largest build (&picks).
 // Usage: node browser-test.mjs <base-url>   (run where the playwright package is installed)
 // Fails when a build isn't calculated in a browser or a run doesn't finish.
+// First, in Chromium, the timeless jewel test (plans/web-app.md step 1, "Timeless jewel data").
 
 import { chromium, firefox } from "playwright";
 
 const base = process.argv[2] ?? "http://localhost:4173";
 const num = (n) => (n === undefined || n === null ? "-" : Math.round(n).toLocaleString("en-US"));
 let failed = 0;
+
+// Timeless jewel data: a build with a timeless jewel (flicker-strike-slayer; PoB stops for
+// its jewel file), calculated with jewel downloads failing, then allowed, then failing again
+// on a new page (a new worker):
+// 1. blocked: the calculation fails and Cache Storage holds no jewel file
+// 2. allowed: the same page's next calculation works and the file is in Cache Storage
+// 3. blocked, new page: it works from Cache Storage with no download
+const JEWEL_BUILD = "flicker-strike-slayer.txt";
+async function jewelTest() {
+	const fail = (why) => {
+		console.log(`FAIL Chromium timeless jewel data: ${why}`);
+		failed++;
+	};
+	const browser = await chromium.launch();
+	const context = await browser.newContext();
+	let blocked = true;
+	let blockedRequests = 0;
+	let downloads = 0;
+	// context.route also sees the dedicated worker's requests.
+	await context.route("https://raw.githubusercontent.com/**/TimelessJewelData/**", (route) => {
+		if (blocked) {
+			blockedRequests++;
+			return route.abort("internetdisconnected");
+		}
+		downloads++;
+		return route.continue();
+	});
+	const cached = (page) =>
+		page.evaluate(async () => {
+			let files = 0;
+			for (const name of await caches.keys()) {
+				if (name.startsWith("pob-jewels-")) files += (await (await caches.open(name)).keys()).length;
+			}
+			return files;
+		});
+	// One Calculate of the jewel build; its result row.
+	const calculate = async (page) => {
+		const before = await page.evaluate(() => window.pobResults.rows.length);
+		await page.click("#calc");
+		await page.waitForFunction((n) => window.pobResults.rows.length > n, before, { timeout: 5 * 60 * 1000 });
+		return page.evaluate(() => window.pobResults.rows.at(-1));
+	};
+	const open = async () => {
+		const page = await context.newPage();
+		page.on("pageerror", (err) => console.log(`  [Chromium jewel page error] ${err.message}`));
+		await page.goto(`${base}/pob-test.html`);
+		const code = await page.evaluate(async (name) => (await fetch(`/pob/samples/${name}`)).text(), JEWEL_BUILD);
+		await page.fill("#code", code);
+		return page;
+	};
+	try {
+		const page = await open();
+		const first = await calculate(page);
+		const afterFail = await cached(page);
+		if (blockedRequests === 0) fail("the blocked download was never requested (route missed the worker)");
+		else if (first.ok) fail("calculated with jewel downloads blocked");
+		else if (!/^Jewel data/.test(first.error ?? "")) fail(`blocked download gave "${first.error}"`);
+		else if (afterFail !== 0) fail(`${afterFail} jewel files cached after a failed download`);
+		else console.log(`PASS Chromium jewel download blocked: "${first.error}"; nothing cached`);
+
+		blocked = false;
+		const second = await calculate(page);
+		const afterRetry = await cached(page);
+		if (!second.ok) fail(`retry after the block failed: ${second.error}`);
+		else if (downloads === 0 || afterRetry === 0) fail(`retry worked but cached ${afterRetry} files from ${downloads} downloads`);
+		else console.log(`PASS Chromium jewel retry: ${num(second.dps)} DPS; ${downloads} downloads, ${afterRetry} cached`);
+		await page.close();
+
+		blocked = true;
+		blockedRequests = 0;
+		const fresh = await open();
+		const third = await calculate(fresh);
+		if (!third.ok) fail(`new page with downloads blocked failed: ${third.error}`);
+		else if (blockedRequests > 0) fail(`new page downloaded ${blockedRequests} jewel files instead of using the cache`);
+		else console.log(`PASS Chromium jewel from cache: new worker, no download, ${num(third.dps)} DPS`);
+	} catch (err) {
+		fail(err instanceof Error ? err.message : String(err));
+	} finally {
+		await browser.close();
+	}
+}
+await jewelTest();
 
 // Chromium also times every loadout and skill pick of the largest build (&picks): the plan's
 // timing targets bind Chromium-family browsers; Firefox only has to work.
