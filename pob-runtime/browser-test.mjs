@@ -23,20 +23,11 @@ async function jewelTest() {
 		console.log(`FAIL Chromium timeless jewel data: ${why}`);
 		failed++;
 	};
-	const browser = await chromium.launch();
-	const context = await browser.newContext();
+	let browser;
+	let context;
 	let blocked = true;
 	let blockedRequests = 0;
 	let downloads = 0;
-	// context.route also sees the dedicated worker's requests.
-	await context.route("https://raw.githubusercontent.com/**/TimelessJewelData/**", (route) => {
-		if (blocked) {
-			blockedRequests++;
-			return route.abort("internetdisconnected");
-		}
-		downloads++;
-		return route.continue();
-	});
 	const cached = (page) =>
 		page.evaluate(async () => {
 			let files = 0;
@@ -49,11 +40,15 @@ async function jewelTest() {
 	const calculate = async (page) => {
 		const before = await page.evaluate(() => window.pobResults.rows.length);
 		await page.click("#calc");
-		await page.waitForFunction((n) => window.pobResults.rows.length > n, before, { timeout: 5 * 60 * 1000 });
+		// A jewel build takes about 5 s here (plus about 4 s to start PoB).
+		await page.waitForFunction((n) => window.pobResults.rows.length > n, before, { timeout: 2 * 60 * 1000 });
 		return page.evaluate(() => window.pobResults.rows.at(-1));
 	};
 	const open = async () => {
 		const page = await context.newPage();
+		page.on("console", (msg) => {
+			if (msg.type() === "error") console.log(`  [Chromium jewel console] ${msg.text()}`);
+		});
 		page.on("pageerror", (err) => console.log(`  [Chromium jewel page error] ${err.message}`));
 		await page.goto(`${base}/pob-test.html`);
 		const code = await page.evaluate(async (name) => (await fetch(`/pob/samples/${name}`)).text(), JEWEL_BUILD);
@@ -61,12 +56,23 @@ async function jewelTest() {
 		return page;
 	};
 	try {
+		browser = await chromium.launch();
+		context = await browser.newContext();
+		// context.route also sees the dedicated worker's requests.
+		await context.route("https://raw.githubusercontent.com/**/TimelessJewelData/**", (route) => {
+			if (blocked) {
+				blockedRequests++;
+				return route.abort("internetdisconnected");
+			}
+			downloads++;
+			return route.continue();
+		});
 		const page = await open();
 		const first = await calculate(page);
 		const afterFail = await cached(page);
 		if (blockedRequests === 0) fail("the blocked download was never requested (route missed the worker)");
 		else if (first.ok) fail("calculated with jewel downloads blocked");
-		else if (!/^Jewel data/.test(first.error ?? "")) fail(`blocked download gave "${first.error}"`);
+		else if (!/^Jewel data not downloaded/.test(first.error ?? "")) fail(`blocked download gave "${first.error}"`);
 		else if (afterFail !== 0) fail(`${afterFail} jewel files cached after a failed download`);
 		else console.log(`PASS Chromium jewel download blocked: "${first.error}"; nothing cached`);
 
@@ -88,7 +94,7 @@ async function jewelTest() {
 	} catch (err) {
 		fail(err instanceof Error ? err.message : String(err));
 	} finally {
-		await browser.close();
+		await browser?.close();
 	}
 }
 await jewelTest();
@@ -107,9 +113,10 @@ for (const [name, type, extra] of [
 	page.on("pageerror", (err) => console.log(`  [${name} page error] ${err.message}`));
 	const started = Date.now();
 	await page.goto(`${base}/pob-test.html?auto${extra}`);
-	// 15 minutes, so both browsers report inside the workflow step's 30. On a timeout, still
-	// print what finished: the "run didn't finish" check below fails it.
-	await page.waitForSelector("body[data-done]", { timeout: 15 * 60 * 1000 }).catch(() => {});
+	// 11 minutes, so the jewel test (at most about 6) and both browsers report inside the
+	// workflow step's 30. On a timeout, still print what finished: the "run didn't finish"
+	// check below fails it.
+	await page.waitForSelector("body[data-done]", { timeout: 11 * 60 * 1000 }).catch(() => {});
 	const results = await page.evaluate(() => window.pobResults);
 	const status = await page.textContent("#status");
 	const samples = await page.evaluate(async () => (await (await fetch("/pob/samples/index.json")).json()).length);
