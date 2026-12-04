@@ -43,6 +43,9 @@ type PickRow = {
 	/** What the results cache would store for all of them, and for the largest one. */
 	storedBytes?: number;
 	largestBytes?: number;
+	/** The same, each result gzip-compressed (as the cache stores them). */
+	storedGzBytes?: number;
+	largestGzBytes?: number;
 	/** Picks PoB didn't find in their loadout, and calls that failed. */
 	missing?: number;
 	failed?: number;
@@ -158,8 +161,8 @@ function showPicks(row: PickRow): void {
 					`${((row.totalMs ?? 0) / 1000).toFixed(1)} s`,
 					`${num(row.avgMs)} ms`,
 					`${num(row.maxMs)} ms (${row.slowest ?? ""})`,
-					mb(row.storedBytes),
-					kb(row.largestBytes),
+					`${mb(row.storedBytes)} (gzip ${mb(row.storedGzBytes)})`,
+					`${kb(row.largestBytes)} (gzip ${kb(row.largestGzBytes)})`,
 					num(row.missing),
 					num(row.failed),
 					`${num(row.heapMb)} MB`,
@@ -221,8 +224,14 @@ async function calculate(build: string, code: string): Promise<Row> {
 	}
 }
 
-const storedSize = (data: Stats) =>
-	encoder.encode(JSON.stringify(Object.fromEntries(STORED.map((field) => [field, data[field] ?? null])))).length;
+const storedBody = (data: Stats) =>
+	encoder.encode(JSON.stringify(Object.fromEntries(STORED.map((field) => [field, data[field] ?? null]))));
+
+// A result's size gzip-compressed in the browser (CompressionStream), as the cache stores it.
+async function gzipSize(body: Uint8Array): Promise<number> {
+	const stream = new Blob([body]).stream().pipeThrough(new CompressionStream("gzip"));
+	return (await new Response(stream).arrayBuffer()).byteLength;
+}
 
 // Every loadout's every skill pick, as someone opening each one in turn would have them
 // calculated: each active skill of each socket group, and for each of those every other
@@ -239,6 +248,8 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 	const times: { ms: number; label: string }[] = [];
 	let stored = 0;
 	let largest = 0;
+	// Compressed after the walk, so compressing doesn't count in the pick times.
+	const bodies: Uint8Array[] = [];
 	let missing = 0;
 	let failed = 0;
 	let firstError: string | undefined;
@@ -255,9 +266,10 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 	};
 	const count = (data: Stats, ms: number, label: string) => {
 		times.push({ ms, label });
-		const bytes = storedSize(data);
-		stored += bytes;
-		largest = Math.max(largest, bytes);
+		const body = storedBody(data);
+		bodies.push(body);
+		stored += body.length;
+		largest = Math.max(largest, body.length);
 	};
 
 	// Whether PoB calculated what was asked: applyPick reports a skill it found even when
@@ -373,6 +385,8 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 	if (times.length === 0) return { build, ok: false, error: firstError ?? "No picks calculated" };
 	const total = times.reduce((sum, t) => sum + t.ms, 0);
 	const slowest = times.reduce((a, b) => (b.ms > a.ms ? b : a));
+	status.textContent = "Compressing results";
+	const gz = await Promise.all(bodies.map(gzipSize));
 	return {
 		build,
 		ok: true,
@@ -384,6 +398,8 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 		slowest: slowest.label,
 		storedBytes: stored,
 		largestBytes: largest,
+		storedGzBytes: gz.reduce((sum, n) => sum + n, 0),
+		largestGzBytes: Math.max(...gz),
 		missing,
 		failed,
 		error: firstError,

@@ -158,7 +158,8 @@ for (const [name, type, extra] of [
 		console.log(
 			`PICKS ${name} ${pick.build}: ${pick.picks} picks over ${pick.loadouts} loadouts in ` +
 				`${num(pick.totalMs / 1000)} s (avg ${num(pick.avgMs)} ms, slowest ${num(pick.maxMs)} ms: ${pick.slowest}); ` +
-				`stored ${(pick.storedBytes / 1024 / 1024).toFixed(1)} MB (largest ${num(pick.largestBytes / 1024)} KB); ` +
+				`stored ${(pick.storedBytes / 1024 / 1024).toFixed(1)} MB (largest ${num(pick.largestBytes / 1024)} KB), ` +
+				`gzip ${(pick.storedGzBytes / 1024 / 1024).toFixed(2)} MB (largest ${num(pick.largestGzBytes / 1024)} KB); ` +
 				`${pick.missing} missing (not found, or PoB calculated another pick); ` +
 				`memory ${num(pick.heapMb)} MB, fresh runtimes ${pick.fresh}`,
 		);
