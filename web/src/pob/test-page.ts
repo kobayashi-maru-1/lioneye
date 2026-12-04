@@ -161,7 +161,7 @@ function showPicks(row: PickRow): void {
 					`${((row.totalMs ?? 0) / 1000).toFixed(1)} s`,
 					`${num(row.avgMs)} ms`,
 					`${num(row.maxMs)} ms (${row.slowest ?? ""})`,
-					`${mb(row.storedBytes)} (gzip ${mb(row.storedGzBytes)})`,
+					`${mb(row.storedBytes)} (gzip ${row.storedGzBytes === undefined ? "-" : `${(row.storedGzBytes / 1024 / 1024).toFixed(2)} MB`})`,
 					`${kb(row.largestBytes)} (gzip ${kb(row.largestGzBytes)})`,
 					num(row.missing),
 					num(row.failed),
@@ -228,7 +228,7 @@ const storedBody = (data: Stats) =>
 	encoder.encode(JSON.stringify(Object.fromEntries(STORED.map((field) => [field, data[field] ?? null]))));
 
 // A result's size gzip-compressed in the browser (CompressionStream), as the cache stores it.
-async function gzipSize(body: Uint8Array): Promise<number> {
+async function gzipSize(body: Uint8Array<ArrayBuffer>): Promise<number> {
 	const stream = new Blob([body]).stream().pipeThrough(new CompressionStream("gzip"));
 	return (await new Response(stream).arrayBuffer()).byteLength;
 }
@@ -249,7 +249,7 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 	let stored = 0;
 	let largest = 0;
 	// Compressed after the walk, so compressing doesn't count in the pick times.
-	const bodies: Uint8Array[] = [];
+	const bodies: Uint8Array<ArrayBuffer>[] = [];
 	let missing = 0;
 	let failed = 0;
 	let firstError: string | undefined;
@@ -385,8 +385,15 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 	if (times.length === 0) return { build, ok: false, error: firstError ?? "No picks calculated" };
 	const total = times.reduce((sum, t) => sum + t.ms, 0);
 	const slowest = times.reduce((a, b) => (b.ms > a.ms ? b : a));
+	// One at a time (about 300 at once would hold tens of MB); a failure leaves the sizes
+	// out instead of losing the walk's timings.
 	status.textContent = "Compressing results";
-	const gz = await Promise.all(bodies.map(gzipSize));
+	let gz: number[] | undefined = [];
+	try {
+		for (const body of bodies) gz.push(await gzipSize(body));
+	} catch {
+		gz = undefined;
+	}
 	return {
 		build,
 		ok: true,
@@ -398,8 +405,8 @@ async function everyPick(build: string, code: string): Promise<PickRow> {
 		slowest: slowest.label,
 		storedBytes: stored,
 		largestBytes: largest,
-		storedGzBytes: gz.reduce((sum, n) => sum + n, 0),
-		largestGzBytes: Math.max(...gz),
+		storedGzBytes: gz?.reduce((sum, n) => sum + n, 0),
+		largestGzBytes: gz && Math.max(...gz),
 		missing,
 		failed,
 		error: firstError,
