@@ -31,3 +31,6 @@ dist-atlas
 /exile-leveling.exe
 /tools/sign-release/target/
 
+
+# Planning files stay local (the plans branch, never pushed)
+plans/
