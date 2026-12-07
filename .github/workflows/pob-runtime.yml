@@ -1,0 +1,170 @@
+# Builds Lioneye's PoB runtime (pob-runtime/): pob-web's Lua 5.2 fork, lua-utf8, zlib and
+# a small C host, compiled to WebAssembly with a pinned Emscripten image, then runs the
+# smoke test, the PoB load test, and the PoB worker in headless Chromium and Firefox.
+# The web branch only.
+# Actions and the Emscripten image are pinned (commit SHAs, image digest).
+name: PoB runtime
+
+on:
+  push:
+    branches: [web]
+    paths:
+      - "pob-runtime/**"
+      - "log-api/src/pob-host.lua"
+      - "web/src/pob/**"
+      - "web/pob-test.html"
+      - "web/public/pob/**"
+      - "web/vite.config.ts"
+      - "web/vite-web-only.ts"
+      - "web/vite.atlas.config.ts"
+      - "api/**"
+      - "strats/builds/**"
+      - "seeding/**"
+      - "package-lock.json"
+      - ".github/workflows/pob-runtime.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # pob-web's Lua 5.2 fork: LuaJIT compound assignment and table sizing.
+      LUA_COMMIT: afbf5f5b136e2a2d27db066dfac2fc3551618018
+      # lua-utf8 at the commit pob-web pins.
+      UTF8_COMMIT: f36cc914ae9015cd3045987abadd83bbcfae98f0
+      # emscripten/emsdk:6.0.13
+      EMSDK_IMAGE: emscripten/emsdk@sha256:fb7864e398acfda863dfcea78b8bc8adad359fa60c6a0bbeb845931de64aa68a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # The PoB pin (tag and commit) lives in pob-runtime/pin.json, for CI and Vercel alike.
+      - name: Read the PoB pin
+        run: |
+          echo "POB_COMMIT=$(jq -r .commit pob-runtime/pin.json)" >> "$GITHUB_ENV"
+          echo "POB_TAG=$(jq -r .tag pob-runtime/pin.json)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: atty303/lua
+          ref: ${{ env.LUA_COMMIT }}
+          path: vendor/lua
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: starwing/luautf8
+          ref: ${{ env.UTF8_COMMIT }}
+          path: vendor/luautf8
+          persist-credentials: false
+
+      - name: Build the runtime
+        run: >
+          docker run --rm -u "$(id -u):$(id -g)"
+          -e EM_CACHE=/src/.emcache -e HOME=/tmp
+          -v "$PWD":/src -w /src "$EMSDK_IMAGE"
+          bash pob-runtime/build.sh vendor/lua vendor/luautf8 pob-runtime/dist
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Get PoB's dkjson for the smoke test
+        run: >
+          curl -fsSL -o pob-runtime/dist/dkjson.lua
+          "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/$POB_COMMIT/runtime/lua/dkjson.lua"
+
+      - name: Smoke test
+        run: node pob-runtime/smoke-test.mjs pob-runtime/dist
+
+      - name: Get Path of Building at the pin
+        run: bash pob-runtime/fetch-pob.sh "$POB_COMMIT" pob-runtime/pob "$POB_TAG"
+
+      # Loads PoB and Lioneye's bridge into the runtime and calculates the League page's
+      # builds, fetching timeless jewel files on demand.
+      - name: PoB load test
+        timeout-minutes: 15
+        run: >
+          node pob-runtime/pob-load-test.mjs pob-runtime/dist pob-runtime/pob
+          log-api/src/pob-host.lua "$POB_COMMIT" strats/builds/*.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pob-runtime
+          path: |
+            pob-runtime/dist/pob-runtime.mjs
+            pob-runtime/dist/pob-runtime.wasm
+            pob-runtime/dist/boot.lua
+            pob-runtime/dist/SHA256SUMS
+
+  # The site serves the runtime committed in web/public/pob/runtime; it must be this build.
+  # Its own job, so a runtime change still runs the other tests: commit the new build from
+  # the pob-runtime artifact, and this passes.
+  runtime-committed:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pob-runtime
+          path: built
+
+      - name: Committed runtime is this build
+        run: diff built/SHA256SUMS web/public/pob/runtime/SHA256SUMS
+
+  # The PoB worker in real browsers: the site built as Vercel builds it, served by Vite's
+  # preview, and /pob-test.html?auto run in headless Chromium and Firefox.
+  browsers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Build the site
+        run: bash pob-runtime/vercel-build.sh
+
+      # Playwright in its own folder, so the repo's packages don't change.
+      - name: Install Playwright
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          cp pob-runtime/browser-test.mjs "$RUNNER_TEMP/pw/"
+          cd "$RUNNER_TEMP/pw"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.49.1
+          npx playwright install --with-deps chromium firefox
+
+      - name: Serve the site
+        run: |
+          (cd web && npx vite preview --port 4173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &)
+          for i in $(seq 1 30); do curl -fs http://localhost:4173/pob-test.html > /dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/preview.log"
+          exit 1
+
+      - name: PoB worker in Chromium and Firefox
+        timeout-minutes: 30
+        run: node "$RUNNER_TEMP/pw/browser-test.mjs" http://localhost:4173
+
+      # The exe's build of the guide leaves out what only lioneye.dev serves.
+      - name: Desktop build leaves out web-only files
+        run: |
+          npm -w web run build:desktop
+          for f in pob home.html privacy.html terms.html pob-test.html; do
+            if [ -e "web/dist/$f" ]; then echo "::error::web/dist/$f is in the desktop build"; exit 1; fi
+          done
