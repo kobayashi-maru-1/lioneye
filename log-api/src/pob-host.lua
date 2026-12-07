@@ -137,6 +137,57 @@ local KEEP = "[keep] "
 
 local json = require("dkjson")
 local ARRAY = { __jsontype = "array" }
+
+-- Lists built from pairs() are sorted, so every Lua (the exe's LuaJIT, the browser's Lua 5.2)
+-- gives the same answer in the same order.
+local function byNode(a, b)
+	return a.node < b.node
+end
+
+-- An item as PoB writes it as text. PoB writes an item's base-type lines ("{variant:2}Iron
+-- Staff", one per base it can have) in pairs() order (Classes/Item.lua BuildRaw), so each run
+-- of them is sorted.
+local function itemText(item)
+	local text = item:BuildRaw()
+	local bases = item.baseLines
+	if not bases or next(bases) == nil then
+		return text
+	end
+	local lines = {}
+	for line in (text .. "\n"):gmatch("(.-)\n") do
+		lines[#lines + 1] = line
+	end
+	local function isBase(line)
+		local name = line
+		while name:match("^{[^}]*}") do
+			name = name:gsub("^{[^}]*}", "", 1)
+		end
+		return name ~= line and bases[name] ~= nil
+	end
+	local i = 1
+	while i <= #lines do
+		if isBase(lines[i]) then
+			local j = i
+			while j < #lines and isBase(lines[j + 1]) do
+				j = j + 1
+			end
+			if j > i then
+				local run = {}
+				for k = i, j do
+					run[#run + 1] = lines[k]
+				end
+				table.sort(run)
+				for k = i, j do
+					lines[k] = run[k - i + 1]
+				end
+			end
+			i = j + 1
+		else
+			i = i + 1
+		end
+	end
+	return table.concat(lines, "\n")
+end
 local SKIP = "^%^7%^7" -- PoB's own entries in the loadout list ("Loadouts:", "New Loadout", ...)
 
 -- Only the latest tree ships with the exe; specs on an older tree load on the latest one.
@@ -275,11 +326,20 @@ local function setUndoable(tbl, key, value)
 	build.buildFlag = true
 end
 
+-- Records a value for undoPicks without changing it: for values PoB's calculation writes
+-- itself (CalcActiveSkill clamps skillMinionSkill to the minion's skill count), which
+-- setUndoable never sees.
+local function remember(tbl, key)
+	undo[#undo + 1] = { tbl, key, tbl[key] }
+end
+
 local function undoPicks()
 	for i = #undo, 1, -1 do
 		local entry = undo[i]
-		entry[1][entry[2]] = entry[3]
-		build.buildFlag = true
+		if entry[1][entry[2]] ~= entry[3] then
+			entry[1][entry[2]] = entry[3]
+			build.buildFlag = true
+		end
 	end
 	undo = {}
 end
@@ -372,6 +432,11 @@ local function applyPick(pick)
 
 	local effect = active.activeEffect
 	local source = effect.srcInstance
+	-- A different part or minion makes the next calculation rewrite these (a minion with
+	-- fewer skills clamps skillMinionSkill), so put back the saved ones afterwards.
+	for _, key in ipairs({ "skillPart", "skillMinion", "skillMinionItemSet", "skillMinionSkill" }) do
+		remember(source, key)
+	end
 	if pick.part and effect.grantedEffect.parts then
 		for index, part in ipairs(effect.grantedEffect.parts) do
 			if part.name == pick.part then
@@ -762,7 +827,7 @@ local function itemData(item)
 			int = (item.requirements.intMod or 0) > 0 and item.requirements.intMod or nil,
 		},
 		-- The item as PoB writes it as text, for the guide's Copy button.
-		raw = item:BuildRaw(),
+		raw = itemText(item),
 		enchant = lines(item.enchantModLines),
 		implicit = lines(item.implicitModLines),
 		explicit = lines(item.explicitModLines),
@@ -811,6 +876,7 @@ local function gear()
 				jewels[#jewels + 1] = { node = nodeId, item = itemId }
 			end
 		end
+		table.sort(jewels, byNode)
 		treeJewels[index] = jewels
 	end
 	gearCache = { sets = sets, items = items, treeJewels = treeJewels }
@@ -879,7 +945,12 @@ local function treeExtras()
 					local escape = item.jewelData and item.jewelData.impossibleEscapeKeystones
 					if escape and next(escape) then
 						-- Impossible Escape: the radius is around the keystone it names.
+						local keyNames = {}
 						for keyName in pairs(escape) do
+							keyNames[#keyNames + 1] = keyName
+						end
+						table.sort(keyNames)
+						for _, keyName in ipairs(keyNames) do
 							local key = spec.tree.keystoneMap[keyName]
 							if key and key.x then
 								ring(key.x, key.y)
@@ -894,6 +965,7 @@ local function treeExtras()
 				}
 			end
 		end
+		table.sort(jewels, byNode)
 
 		-- The jewel each conquest comes from, by its conqueror (PoB shares that table, Abyss
 		-- jewels' per-node conquests too).
@@ -940,16 +1012,21 @@ local function treeExtras()
 						alloc = spec.allocNodes[node.id] and true or nil,
 					}
 					for _, other in ipairs(node.linked or {}) do
-						local a, b = node.id, other.id
-						local key = b and (a < b and (a .. ":" .. b) or (b .. ":" .. a))
+						-- Always from the lower id, so the link reads the same whichever end
+						-- the walk reached first.
+						local from, to = node, other
+						if to.id and to.id < from.id then
+							from, to = other, node
+						end
+						local key = to.id and (from.id .. ":" .. to.id)
 						if key and not linked[key] then
 							linked[key] = true
-							local link = { a = a, b = b }
-							if other.group == node.group and other.o == node.o and node.o and node.o > 0
-								and node.angle and other.angle then
-								link.r = spec.tree.orbitRadii[node.o + 1]
+							local link = { a = from.id, b = to.id }
+							if to.group == from.group and to.o == from.o and from.o and from.o > 0
+								and from.angle and to.angle then
+								link.r = spec.tree.orbitRadii[from.o + 1]
 								-- Clockwise on screen from a to b the short way round.
-								link.cw = (other.angle - node.angle) % (2 * math.pi) < math.pi or nil
+								link.cw = (to.angle - from.angle) % (2 * math.pi) < math.pi or nil
 							end
 							links[#links + 1] = link
 						end
@@ -957,6 +1034,15 @@ local function treeExtras()
 				end
 			end
 		end
+		table.sort(clusterNodes, function(a, b)
+			return a.id < b.id
+		end)
+		table.sort(links, function(a, b)
+			if a.a ~= b.a then
+				return a.a < b.a
+			end
+			return a.b < b.b
+		end)
 
 		out[index] = {
 			-- The tree PoB used: a spec on an older tree is calculated on the latest, so its
@@ -1025,7 +1111,13 @@ local function passives()
 		if a.name ~= b.name then
 			return a.name < b.name
 		end
-		return (a.effect or "") < (b.effect or "")
+		if (a.effect or "") ~= (b.effect or "") then
+			return (a.effect or "") < (b.effect or "")
+		end
+		if (a.type or "") ~= (b.type or "") then
+			return (a.type or "") < (b.type or "")
+		end
+		return (a.ascendancy or "") < (b.ascendancy or "")
 	end)
 	return out
 end
@@ -1366,6 +1458,7 @@ local function healthFindings()
 			end
 		end
 	end
+	table.sort(deadLines)
 	if #deadLines > 0 then
 		add("low", "gear", string.format("%d affix(es) spent on reduced attribute requirements: %s", #deadLines, table.concat(deadLines, "; ")),
 			"Usually a dead affix: the same suffix slot could carry resistance, life or an attribute, which meets the requirement and adds something. Keep it only when the item is otherwise the best available and nothing else would meet the requirement.")
