@@ -1,4 +1,4 @@
-// Step 1 browser test: opens /pob-test.html?auto in Chromium and Firefox (Playwright,
+// Browser test: opens /pob-test.html?auto in Chromium and Firefox (Playwright,
 // headless), waits for every League page build to be calculated, and prints the timings.
 // In Chromium it then times every loadout and skill pick of the largest build (&picks).
 // Usage: node browser-test.mjs <base-url>   (run where the playwright package is installed)

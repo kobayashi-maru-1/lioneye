@@ -5,3 +5,9 @@
 
 # Build lab notebook: append-only JSON lines; concurrent appends merge by keeping both sides.
 build-lab/notebook/*.jsonl merge=union text eol=lf
+
+# Shell scripts run on Linux (CI, Vercel): LF on every checkout.
+*.sh text eol=lf
+
+# The committed PoB runtime is checked against SHA256SUMS: kept byte for byte.
+web/public/pob/runtime/** -text

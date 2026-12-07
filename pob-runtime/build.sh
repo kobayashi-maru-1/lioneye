@@ -26,7 +26,7 @@ lua_sources+=("$work/lstate.c")
 
 # LUA_USE_LONGLONG: string.format's %d and %x use long long, as on 64-bit desktop Lua. In
 # WebAssembly a long is 32 bits, so PoB's breakdown text showed every whole number above
-# 2,147,483,647 as that (found by the step 1 parity run).
+# 2,147,483,647 as that (found by the parity run).
 emcc -O3 -sUSE_ZLIB=1 -DLUA_USE_LONGLONG \
 	-I"$lua" -I"$utf8" \
 	"${lua_sources[@]}" "$utf8/lutf8lib.c" "$here/host.c" \

@@ -2,8 +2,8 @@ import react from "@vitejs/plugin-react";
 import { type Plugin, defineConfig } from "vite";
 import { dropWebOnly } from "./vite-web-only.ts";
 
-// This build's id: the web app (New version) and the exe's engine view
-// compare it with the deployed /version.json and reload when they differ.
+// This build's id: the web app's New version (to come) compares it
+// with the deployed /version.json and reloads when they differ.
 const BUILD = `${process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ?? "local"}-${Date.now()}`;
 
 /** /version.json, with this build's id (the web build only). */

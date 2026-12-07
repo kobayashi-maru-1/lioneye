@@ -3,8 +3,8 @@
 // Usage: node pob-load-test.mjs <dist-dir> <pob-dir> <pob-host.lua> <pob-commit> <build-code-file>...
 // Reports load time, time per calculation, memory, and each build's headline numbers.
 // Timeless jewel files are fetched on demand (fetch, write, retry), as the plan describes.
-// With POB_OUT set, writes each build's XML and JSON there (<name>.xml, <name>.json) for the
-// exe parity test (parity-compare.mjs).
+// With POB_OUT set, writes each build's XML and JSON there (<name>.xml, <name>.json),
+// to compare with the exe's answers for the same builds.
 
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
@@ -197,7 +197,7 @@ for (const file of buildFiles) {
 }
 
 // Corpus mode (POB_CORPUS, with POB_OUT): the parity run's wider set, written
-// to POB_OUT to compare with the exe's answers for the same builds:
+// to POB_OUT:
 // - builds/<name>.xml: host_stats on the saved loadout (<name>~default.json), on every
 //   loadout it lists (<name>~L<n>.json, n from 1 in that list's order), and a full
 //   host_compare (<name>~compare.json)

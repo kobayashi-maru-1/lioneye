@@ -39,14 +39,16 @@ grant select on public.members to authenticated;
 create policy "Admins read members" on public.members
   for select to authenticated using (public.is_admin());
 
--- Before-user-created hook: only emails on the members list can create an account.
+-- Before-user-created hook: only Google sign-ins with an email on the members list can
+-- create an account (an email/password sign-up with a member's address is refused).
 create function public.hook_before_user_created(event jsonb) returns jsonb
 language plpgsql stable security definer set search_path = ''
 as $$
 declare
   v_email text := lower(event->'user'->>'email');
+  v_provider text := event->'user'->'app_metadata'->>'provider';
 begin
-  if v_email is not null and exists (select 1 from public.members m where m.email = v_email) then
+  if v_provider = 'google' and v_email is not null and exists (select 1 from public.members m where m.email = v_email) then
     return '{}'::jsonb;
   end if;
   return jsonb_build_object(
@@ -62,7 +64,8 @@ revoke execute on function public.hook_before_user_created(jsonb) from public, a
 grant usage on schema public to supabase_auth_admin;
 grant execute on function public.hook_before_user_created(jsonb) to supabase_auth_admin;
 
--- After an account is created, bind its id to the members row with the same email.
+-- After an account is created, bind its id to the members row with the same email, once
+-- that email is confirmed (Google's are, at sign-up).
 -- Written defensively: a failing trigger on auth.users blocks every sign-up.
 create function public.bind_member() returns trigger
 language plpgsql security definer set search_path = ''
@@ -71,7 +74,8 @@ begin
   begin
     update public.members
       set account = new.id
-      where email = lower(new.email) and account is null;
+      where email = lower(new.email) and account is null
+        and new.email_confirmed_at is not null;
   exception when others then
     raise warning 'bind_member: %', sqlerrm;
   end;

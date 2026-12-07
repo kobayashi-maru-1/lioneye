@@ -1,4 +1,4 @@
 /// <reference types="vite/client" />
 
-/** This build's id (vite.config.ts): the engine view reloads when /version.json differs. */
+/** This build's id (vite.config.ts): New version compares it with the deployed /version.json. */
 declare const __LIONEYE_BUILD__: string;

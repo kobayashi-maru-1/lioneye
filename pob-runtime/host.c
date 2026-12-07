@@ -216,7 +216,7 @@ EMSCRIPTEN_KEEPALIVE const char *pob_result(void) { return result ? result : "";
 // The jewel file the last call stopped for, or "" if none.
 EMSCRIPTEN_KEEPALIVE const char *pob_missing(void) { return missing; }
 
-// Lua's own memory use in bytes, for the step 1 memory measurements.
+// Lua's own memory use in bytes, for the memory measurements.
 EMSCRIPTEN_KEEPALIVE double pob_memory(void) {
   if (L == NULL) return 0;
   return (double)lua_gc(L, LUA_GCCOUNT, 0) * 1024.0 + (double)lua_gc(L, LUA_GCCOUNTB, 0);
